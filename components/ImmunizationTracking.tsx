@@ -1,7 +1,6 @@
 
 import React, { useState, useMemo, useCallback } from 'react';
-/* Added RotateCcw to the imports from lucide-react to fix the error on line 272 */
-import { Baby, Printer, AlertOctagon, Calendar, Clock, Info, User, Phone, MapPin, Search, CheckCircle2, ShieldCheck, Award, X, FileBadge, BadgeCheck, CalendarDays, CalendarClock, ListFilter, Users, MapPinned, Hash, RotateCcw, Filter, Syringe, Trash2, MessageSquare, Send, Smartphone, Loader2, Building2, Eye, Coins, ClipboardList, QrCode } from 'lucide-react';
+import { Baby, Printer, AlertOctagon, Calendar, Clock, Info, User, Phone, MapPin, Search, CheckCircle2, ShieldCheck, Award, X, FileBadge, BadgeCheck, CalendarDays, CalendarClock, ListFilter, Users, MapPinned, Hash, RotateCcw, Filter, Syringe, Trash2, MessageSquare, Send, Smartphone, Loader2, Building2, Eye, Coins, ClipboardList, QrCode, FileSpreadsheet } from 'lucide-react';
 import { ChildImmunizationRecord, ChildImmunizationVaccine, GarbhawatiPatient, getChildDisplayName, hasAssignedName } from '../types/healthTypes';
 import { Option, OrganizationSettings, User as SystemUser } from '../types/coreTypes';
 import { Input } from './Input';
@@ -214,6 +213,115 @@ export const ImmunizationTracking: React.FC<ImmunizationTrackingProps> = ({
   const isAdmin = useMemo(() => {
     return currentUser?.role === 'ADMIN' || currentUser?.role === 'SUPER_ADMIN';
   }, [currentUser]);
+
+  const handleExportExcel = () => {
+    let headers: string[] = [];
+    let rows: string[][] = [];
+    let title = '';
+
+    if (trackingTarget === 'child') {
+      if (activeView === 'upcoming') {
+        title = `आगामी_खोप_तालिका_${filterFiscalYear}_${filterMonth}`;
+        headers = ['क्र.सं.', 'बच्चाको नाम', 'दर्ता नं', 'जन्म मिति', 'लिङ्ग', 'जात कोड', 'आमाको नाम', 'बुबाको नाम', 'ठेगाना', 'खोप केन्द्र', 'लगाउनुपर्ने खोपहरू', 'सम्पर्क'];
+        rows = upcomingSessionList.map((item, idx) => [
+          String(idx + 1),
+          item.child.childName || '',
+          item.child.regNo || '',
+          item.child.dobBs || '',
+          item.child.gender === 'Female' ? 'बालिका' : item.child.gender === 'Male' ? 'बालक' : 'अन्य',
+          item.child.jatCode || '',
+          item.child.motherName || '',
+          item.child.fatherName || '',
+          item.child.address || '',
+          item.child.vaccinationCenter || '',
+          item.vaccines.map(v => `${v.name} (${v.scheduledDateBs})`).join('; '),
+          item.child.phone || ''
+        ]);
+      } else if (activeView === 'defaulter') {
+        title = `छुटेका_बालबालिका_सूची_${filterFiscalYear}_${filterMonth}`;
+        headers = ['क्र.सं.', 'बच्चाको नाम', 'दर्ता नं', 'जन्म मिति', 'ठेगाना', 'खोप केन्द्र', 'छुटेका खोपहरू', 'सम्पर्क'];
+        rows = defaulterList.map((item, idx) => [
+          String(idx + 1),
+          item.child.childName || '',
+          item.child.regNo || '',
+          item.child.dobBs || '',
+          item.child.address || '',
+          item.child.vaccinationCenter || '',
+          item.vaccines.map(v => `${v.name} (${v.scheduledDateBs})`).join('; '),
+          item.child.phone || ''
+        ]);
+      } else if (activeView === 'fic') {
+        title = `पूर्ण_खोप_पुरा_गरेका_बालबालिका_${filterFiscalYear}_${filterMonth}`;
+        headers = ['क्र.सं.', 'बच्चाको नाम', 'दर्ता नं', 'जन्म मिति', 'अभिभावक', 'ठेगाना', 'खोप केन्द्र', 'सम्पर्क', 'सम्पन्न मिति'];
+        rows = ficList.map((item, idx) => [
+          String(idx + 1),
+          item.childName || '',
+          item.regNo || '',
+          item.dobBs || '',
+          `${item.motherName || ''} / ${item.fatherName || ''}`,
+          item.address || '',
+          item.vaccinationCenter || '',
+          item.phone || '',
+          item.ficCompletedDateBs || ''
+        ]);
+      } else if (activeView === 'today_vaccinated') {
+        title = `आज_खोप_लगाएका_बालबालिका_${todayBsFormatted}`;
+        headers = ['क्र.सं.', 'बच्चाको नाम', 'दर्ता नं', 'जन्म मिति', 'अभिभावक', 'ठेगाना', 'खोप केन्द्र', 'लगाएको खोप', 'मिति', 'सम्पर्क'];
+        rows = todayVaccinatedList.map((item, idx) => [
+          String(idx + 1),
+          item.childName || '',
+          item.regNo || '',
+          item.dobBs || '',
+          `${item.motherName || ''} / ${item.fatherName || ''}`,
+          item.address || '',
+          item.vaccinationCenter || '',
+          item.vaccineName || '',
+          item.givenDateBs || '',
+          item.phone || ''
+        ]);
+      } else {
+        title = `सम्पूर्ण_बालबालिका_रेकर्ड_${filterFiscalYear}`;
+        headers = ['क्र.सं.', 'बच्चाको नाम', 'दर्ता नं', 'जन्म मिति', 'अभिभावक', 'ठेगाना', 'खोप केन्द्र', 'सम्पर्क'];
+        rows = filteredBaseRecords.map((item, idx) => [
+          String(idx + 1),
+          item.childName || '',
+          item.regNo || '',
+          item.dobBs || '',
+          `${item.motherName || ''} / ${item.fatherName || ''}`,
+          item.address || '',
+          item.vaccinationCenter || '',
+          item.phone || ''
+        ]);
+      }
+    } else {
+      title = `गर्भवती_महिला_टीडी_खोप_तालिका_${filterFiscalYear}_${filterMonth}`;
+      headers = ['क्र.सं.', 'गर्भवतीको नाम', 'दर्ता नं', 'ठेगाना', 'खोप केन्द्र', 'टी.डी. १ प्राप्त मिति', 'टी.डी. २ लगाउनुपर्ने महिना', 'सम्पर्क'];
+      rows = upcomingTdList.map((item, idx) => [
+        String(idx + 1),
+        item.patient.patientName || '',
+        item.patient.regNo || '',
+        item.patient.address || '',
+        item.patient.vaccinationCenter || '',
+        item.patient.td1DateBs || '',
+        item.expectedTd2Month || '',
+        item.patient.phone || ''
+      ]);
+    }
+
+    const csvContent = '\uFEFF' + [
+      headers.join(','),
+      ...rows.map(row => row.map(cell => `"${String(cell).replace(/"/g, '""')}"`).join(','))
+    ].join('\n');
+
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.setAttribute('href', url);
+    link.setAttribute('download', `${title}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
 
   const handleDeleteChild = useCallback((childId: string, childName: string) => {
     if (!onDeleteRecord) return;
@@ -1592,6 +1700,14 @@ export const ImmunizationTracking: React.FC<ImmunizationTrackingProps> = ({
                           <QrCode size={18}/> QR लेबल प्रिन्ट (58x30mm)
                       </button>
                   )}
+                  <button 
+                      type="button"
+                      onClick={handleExportExcel}
+                      className="flex items-center gap-2 px-5 py-2.5 bg-emerald-700 text-white rounded-lg text-sm font-bold shadow-sm hover:bg-emerald-800 transition-colors font-nepali cursor-pointer"
+                      title="हालको खोप अनुगमन सूची Excel / CSV मा डाउनलोड गर्नुहोस्"
+                  >
+                      <FileSpreadsheet size={18}/> Excel मा निर्यात
+                  </button>
                   <button 
                       type="button"
                       onClick={() => handlePrint(trackingTarget === 'child' ? activeView : 'maternal-td')}

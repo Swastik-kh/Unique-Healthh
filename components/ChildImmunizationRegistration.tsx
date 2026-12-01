@@ -1511,6 +1511,8 @@ export const ChildImmunizationRegistration: React.FC<ChildImmunizationRegistrati
       return isCurrentFy || isPendingFromPrevFy;
     });
 
+    const normDobQuery = normalizeBsDate(dobQuery);
+
     return baseList
       .filter(r => {
         const matchesQuery = !query || (
@@ -1523,15 +1525,45 @@ export const ChildImmunizationRegistration: React.FC<ChildImmunizationRegistrati
           (r.fatherName || '').toLowerCase().includes(query) ||
           (r.phone || '').includes(query)
         );
-        const childBs = normalizeBsDate(r.dobBs) ||
-                        (r.dobAd ? (() => {
-                          try {
-                            return normalizeBsDate(new NepaliDate(parseDateLocal(r.dobAd)).format('YYYY-MM-DD'));
-                          } catch {
-                            return '';
-                          }
-                        })() : '');
-        const matchesDob = !dobQuery || childBs === normalizeBsDate(dobQuery);
+
+        let matchesDob = false;
+        if (!dobQuery) {
+          matchesDob = true;
+        } else {
+          // 1. normalizeBsDate(r.dobBs) === normalizeBsDate(dobQuery)
+          try {
+            const childBs = normalizeBsDate(r.dobBs);
+            if (childBs && childBs === normDobQuery) {
+              matchesDob = true;
+            }
+          } catch (e) {}
+
+          // 2. r.dobBs is empty/invalid and dobAd converted to BS equals normalized query
+          if (!matchesDob && r.dobAd) {
+            try {
+              const adDate = parseDateLocal(r.dobAd);
+              const convertedBs = normalizeBsDate(new NepaliDate(adDate).format('YYYY-MM-DD'));
+              if (convertedBs === normDobQuery) {
+                matchesDob = true;
+              }
+            } catch (e) {}
+          }
+
+          // 3. normalizeBsDate(dobQuery) converted to AD equals r.dobAd
+          if (!matchesDob && normDobQuery && r.dobAd) {
+            try {
+              const parts = normDobQuery.split('-').map(Number);
+              if (parts.length === 3 && !parts.some(isNaN)) {
+                const npDate = new NepaliDate(parts[0], parts[1] - 1, parts[2]);
+                const adIso = toLocalISO(npDate.toJsDate());
+                const childAdClean = (r.dobAd || '').trim().split('T')[0];
+                if (childAdClean === adIso) {
+                  matchesDob = true;
+                }
+              }
+            } catch (e) {}
+          }
+        }
 
         return matchesQuery && matchesDob;
       })
@@ -2164,11 +2196,21 @@ export const ChildImmunizationRegistration: React.FC<ChildImmunizationRegistrati
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filteredRecords.map((record) => {
-                const todayVaccines = getVaccinesGivenToday(record);
-                const isVaccinatedToday = todayVaccines.length > 0;
-                return (
-                  <tr key={record.id} id={`child-row-${record.id}`} className={`hover:bg-slate-50/50 transition-colors ${isVaccinatedToday ? 'bg-emerald-50/30' : ''}`}>
+              {(() => {
+                const seenIds = new Set<string>();
+                return filteredRecords.map((record, index) => {
+                  const rowKey = record.id || `${record.regNo}-${index}`;
+                  if (record.id) {
+                    if (seenIds.has(record.id)) {
+                      console.warn(`Duplicate record id detected: ${record.id}`);
+                    } else {
+                      seenIds.add(record.id);
+                    }
+                  }
+                  const todayVaccines = getVaccinesGivenToday(record);
+                  const isVaccinatedToday = todayVaccines.length > 0;
+                  return (
+                    <tr key={rowKey} id={`child-row-${record.id}`} className={`hover:bg-slate-50/50 transition-colors ${isVaccinatedToday ? 'bg-emerald-50/30' : ''}`}>
                     <td className="px-6 py-4">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="font-mono font-bold text-green-700">{record.regNo}</span>
@@ -2279,7 +2321,8 @@ export const ChildImmunizationRegistration: React.FC<ChildImmunizationRegistrati
                     </td>
                   </tr>
                 );
-              })}
+              });
+            })()}
               {filteredRecords.length === 0 && (
                 <tr>
                   <td colSpan={4} className="p-12 text-center text-slate-400 italic font-nepali">
