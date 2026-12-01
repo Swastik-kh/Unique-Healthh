@@ -1188,12 +1188,15 @@ export const ChildImmunizationRegistration: React.FC<ChildImmunizationRegistrati
     setIsFormOpen(true);
     window.scrollTo({ top: 0, behavior: 'smooth' });
 
-    // Focus child's name field when Edit is clicked (if name is assigned)
-    if (!hasNoName && !loadedRecord.nameNotAssigned) {
-      setTimeout(() => {
-        childNameRef.current?.focus();
-      }, 150);
-    }
+    // Focus child's name field or first available input when Edit is clicked
+    setTimeout(() => {
+      if (!hasNoName && !loadedRecord.nameNotAssigned && childNameRef.current) {
+        childNameRef.current.focus();
+      } else {
+        const firstInput = document.querySelector('input:not([disabled]), select:not([disabled])') as HTMLElement;
+        firstInput?.focus();
+      }
+    }, 200);
   };
 
   const handleReset = () => {
