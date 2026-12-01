@@ -1479,29 +1479,29 @@ export const ChildImmunizationRegistration: React.FC<ChildImmunizationRegistrati
   const filteredRecords = useMemo(() => {
     const query = (searchTerm || '').trim().toLowerCase();
     const dobQuery = (searchDob || '').trim();
-    return (records || [])
-      .filter(r => {
-        if (!r) return false;
-        if (filterMode === 'today') {
-          return hasVaccinatedToday(r);
-        }
-        if (filterMode === 'all_fy') {
-          return true;
-        }
-        if (filterMode === 'fully_immunized') {
-          return isChildFullyImmunized(r);
-        }
-        if (filterMode === 'partially_immunized') {
-          return !isChildFullyImmunized(r);
-        }
-        // Default view ("हालको खोप सूची"):
-        // 1. Children registered in current logged-in fiscal year (r.fiscalYear === currentFiscalYear or missing fiscalYear)
-        // 2. Children registered in previous fiscal years who have NOT completed all vaccinations (!isChildFullyImmunized(r))
-        const isCurrentFy = !r.fiscalYear || r.fiscalYear === currentFiscalYear;
-        const isPendingFromPrevFy = !isCurrentFy && !isChildFullyImmunized(r);
 
-        return isCurrentFy || isPendingFromPrevFy;
-      })
+    const baseList = dobQuery ? (records || []) : (records || []).filter(r => {
+      if (!r) return false;
+      if (filterMode === 'today') {
+        return hasVaccinatedToday(r);
+      }
+      if (filterMode === 'all_fy') {
+        return true;
+      }
+      if (filterMode === 'fully_immunized') {
+        return isChildFullyImmunized(r);
+      }
+      if (filterMode === 'partially_immunized') {
+        return !isChildFullyImmunized(r);
+      }
+      // Default view ("हालको खोप सूची"):
+      const isCurrentFy = !r.fiscalYear || r.fiscalYear === currentFiscalYear;
+      const isPendingFromPrevFy = !isCurrentFy && !isChildFullyImmunized(r);
+
+      return isCurrentFy || isPendingFromPrevFy;
+    });
+
+    return baseList
       .filter(r => {
         const matchesQuery = !query || (
           (r.childName || '').toLowerCase().includes(query) || 
@@ -2089,7 +2089,23 @@ export const ChildImmunizationRegistration: React.FC<ChildImmunizationRegistrati
           </div>
         </div>
 
-        {filterMode !== 'default' && (
+        {searchDob && (
+          <div className="sticky top-[41px] md:top-[25px] z-20 backdrop-blur-md border-b px-6 py-2.5 flex items-center justify-between animate-in fade-in shadow-xs bg-purple-50/95 border-purple-100 text-purple-900 font-nepali">
+            <div className="flex items-center gap-2 text-xs font-bold">
+              <Calendar size={16} className="text-purple-600 shrink-0" />
+              <span>जन्म मिति ({searchDob}) अनुसार खोजी परिणाम: {filteredRecords.length} जना बालबालिका भेटिए</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSearchDob('')}
+              className="text-xs font-bold underline hover:opacity-80 transition-opacity cursor-pointer"
+            >
+              मिति फिल्टर हटाउनुहोस्
+            </button>
+          </div>
+        )}
+
+        {filterMode !== 'default' && !searchDob && (
           <div className={`sticky top-[41px] md:top-[25px] z-20 backdrop-blur-md border-b px-6 py-2.5 flex items-center justify-between animate-in fade-in shadow-xs ${
             filterMode === 'today' ? 'bg-emerald-50/95 border-emerald-100 text-emerald-800' :
             filterMode === 'fully_immunized' ? 'bg-indigo-50/95 border-indigo-100 text-indigo-800' :
@@ -2248,7 +2264,9 @@ export const ChildImmunizationRegistration: React.FC<ChildImmunizationRegistrati
               {filteredRecords.length === 0 && (
                 <tr>
                   <td colSpan={4} className="p-12 text-center text-slate-400 italic font-nepali">
-                    {filterMode === 'today' 
+                    {searchDob 
+                      ? `छानिएको जन्म मिति (${searchDob}) मा कुनै पनि बालबालिकाको रेकर्ड भेटिएन (No record found for selected DOB).`
+                      : filterMode === 'today' 
                       ? `आज (मिति: ${todayBs}) कुनै पनि बच्चालाई खोप लगाइएको छैन।`
                       : filterMode === 'fully_immunized'
                       ? 'पूर्ण खोप सुनिश्चित भएका कुनै पनि बच्चा भेटिएनन्।'
