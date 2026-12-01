@@ -136,6 +136,16 @@ export const isChildFullyImmunized = (record: ChildImmunizationRecord): boolean 
   return hasAllRequired || hasCompletionVax;
 };
 
+const normalizeBsDate = (s?: string): string => {
+  if (!s) return '';
+  const ascii = s.replace(/[०-९]/g, d => String('०१२३४५६७८९'.indexOf(d)));   // Nepali digits -> ASCII
+  const parts = ascii.trim().split(/[-/.]/);                                // accept - / .
+  if (parts.length !== 3) return ascii.trim();
+  const [y, m, d] = parts.map(p => parseInt(p, 10));
+  if ([y, m, d].some(n => Number.isNaN(n))) return ascii.trim();
+  return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+};
+
 const parseDateLocal = (dateStr: string) => {
     if (!dateStr) return new Date();
     const parts = dateStr.split('-');
@@ -1513,7 +1523,16 @@ export const ChildImmunizationRegistration: React.FC<ChildImmunizationRegistrati
           (r.fatherName || '').toLowerCase().includes(query) ||
           (r.phone || '').includes(query)
         );
-        const matchesDob = !dobQuery || (r.dobBs && r.dobBs.replace(/[/]/g, '-') === dobQuery.replace(/[/]/g, '-'));
+        const childBs = normalizeBsDate(r.dobBs) ||
+                        (r.dobAd ? (() => {
+                          try {
+                            return normalizeBsDate(new NepaliDate(parseDateLocal(r.dobAd)).format('YYYY-MM-DD'));
+                          } catch {
+                            return '';
+                          }
+                        })() : '');
+        const matchesDob = !dobQuery || childBs === normalizeBsDate(dobQuery);
+
         return matchesQuery && matchesDob;
       })
       .sort((a, b) => {
@@ -1532,7 +1551,7 @@ export const ChildImmunizationRegistration: React.FC<ChildImmunizationRegistrati
         // Final fallback to ID descending
         return (b.id || '').localeCompare(a.id || '');
       });
-  }, [records, currentFiscalYear, searchTerm, filterMode, hasVaccinatedToday]);
+  }, [records, currentFiscalYear, searchTerm, searchDob, filterMode, hasVaccinatedToday]);
 
   return (
     <div className="space-y-6">
