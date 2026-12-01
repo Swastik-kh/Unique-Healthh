@@ -1660,7 +1660,11 @@ export const ImmunizationTracking: React.FC<ImmunizationTrackingProps> = ({
                                                 </div>
                                                 <div className="text-[10px] text-slate-500 mt-1 flex flex-col gap-0.5">
                                                     <div><span className="font-semibold text-slate-400">जन्म मिति:</span> <span className={`font-mono font-bold text-slate-700 ${blurDob ? "blur-sm select-none pointer-events-none" : ""}`}>{item.child.dobBs}</span></div>
-                                                    <div className="flex items-center gap-1 mb-1"><MapPinned size={10} className="text-blue-500"/> {item.child.vaccinationCenter}</div>
+                                                    <div className="flex items-center gap-1"><MapPinned size={10} className="text-blue-500"/> {item.child.vaccinationCenter}</div>
+                                                    <div>
+                                                        <span className="font-semibold text-slate-400">लिङ्ग:</span> {item.child.gender === 'Female' ? 'बालिका (Female)' : item.child.gender === 'Male' ? 'बालक (Male)' : 'अन्य'} 
+                                                        {item.child.jatCode ? ` • जात कोड: ${item.child.jatCode}` : ''}
+                                                    </div>
                                                     <div className="mt-1 flex items-center gap-1.5 flex-wrap">
                                                         <div className="w-16 bg-slate-100 h-1.5 rounded-full overflow-hidden shrink-0">
                                                             <div 
@@ -1860,6 +1864,10 @@ export const ImmunizationTracking: React.FC<ImmunizationTrackingProps> = ({
                                                     <div><span className="font-semibold text-slate-400">अभिभावक:</span> {item.child.motherName} {item.child.fatherName && `/ ${item.child.fatherName}`}</div>
                                                     <div><span className="font-semibold text-slate-400">ठेगाना:</span> {item.child.address}{item.child.isOtherAddress ? ' (अन्य)' : ''}</div>
                                                     <div className="flex items-center gap-1"><MapPinned size={10} className="text-blue-500"/> {item.child.vaccinationCenter}</div>
+                                                    <div>
+                                                        <span className="font-semibold text-slate-400">लिङ्ग:</span> {item.child.gender === 'Female' ? 'बालिका (Female)' : item.child.gender === 'Male' ? 'बालक (Male)' : 'अन्य'} 
+                                                        {item.child.jatCode ? ` • जात कोड: ${item.child.jatCode}` : ''}
+                                                    </div>
                                                     <div className="mt-1 flex items-center gap-1.5 flex-wrap">
                                                         <div className="w-16 bg-slate-100 h-1.5 rounded-full overflow-hidden shrink-0">
                                                             <div 
@@ -2062,6 +2070,10 @@ export const ImmunizationTracking: React.FC<ImmunizationTrackingProps> = ({
                                             <div className="text-[10px] text-slate-500 mt-1 flex flex-col gap-0.5">
                                                 <div><span className="font-semibold text-slate-400">जन्म मिति:</span> <span className={`font-mono font-bold text-slate-700 ${blurDob ? "blur-sm select-none pointer-events-none" : ""}`}>{child.dobBs}</span></div>
                                                 <div className="flex items-center gap-1"><MapPinned size={10} className="text-blue-500"/> {child.vaccinationCenter}</div>
+                                                <div>
+                                                    <span className="font-semibold text-slate-400">लिङ्ग:</span> {child.gender === 'Female' ? 'बालिका (Female)' : child.gender === 'Male' ? 'बालक (Male)' : 'अन्य'} 
+                                                    {child.jatCode ? ` • जात कोड: ${child.jatCode}` : ''}
+                                                </div>
                                             </div>
                                         </td>
                                         <td className="px-6 py-4 text-slate-600">

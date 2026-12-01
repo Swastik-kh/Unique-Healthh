@@ -1155,24 +1155,28 @@ export const ChildImmunizationRegistration: React.FC<ChildImmunizationRegistrati
     
     setSuccessMessage('रेकर्ड सफलतापूर्वक सुरक्षित भयो!');
     handleReset();
-    // NEW: Clear filters after successful save to ensure new/updated record is visible
-    setSearchTerm('');
     setPendingDuplicates(null);
     setPendingSaveData(null);
     
-    // Focus child's name field after save/update
+    // Scroll back to the edited/saved child in the table list
     setTimeout(() => {
-      childNameRef.current?.focus();
-    }, 150);
+      const el = document.getElementById(`child-row-${recordToSave.id}`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        el.classList.add('bg-green-100/90');
+        setTimeout(() => el.classList.remove('bg-green-100/90'), 2000);
+      }
+    }, 250);
   };
 
   const handleEditRecord = (record: ChildImmunizationRecord) => {
     setEditingRecordId(record.id);
     setPendingDuplicates(null);
     setPendingSaveData(null);
+    const hasNoName = !record.childName || !record.childName.trim();
     const loadedRecord = { 
         ...record,
-        nameNotAssigned: !!record.nameNotAssigned,
+        nameNotAssigned: !!record.nameNotAssigned || hasNoName,
         vaccines: (record.vaccines || []).map(v => ({
             ...v,
             givenDateAd: v.givenDateAd || null,
@@ -1184,10 +1188,12 @@ export const ChildImmunizationRegistration: React.FC<ChildImmunizationRegistrati
     setIsFormOpen(true);
     window.scrollTo({ top: 0, behavior: 'smooth' });
 
-    // Focus child's name field when Edit is clicked
-    setTimeout(() => {
-      childNameRef.current?.focus();
-    }, 150);
+    // Focus child's name field when Edit is clicked (if name is assigned)
+    if (!hasNoName && !loadedRecord.nameNotAssigned) {
+      setTimeout(() => {
+        childNameRef.current?.focus();
+      }, 150);
+    }
   };
 
   const handleReset = () => {
@@ -2098,7 +2104,7 @@ export const ChildImmunizationRegistration: React.FC<ChildImmunizationRegistrati
                 const todayVaccines = getVaccinesGivenToday(record);
                 const isVaccinatedToday = todayVaccines.length > 0;
                 return (
-                  <tr key={record.id} className={`hover:bg-slate-50/50 transition-colors ${isVaccinatedToday ? 'bg-emerald-50/30' : ''}`}>
+                  <tr key={record.id} id={`child-row-${record.id}`} className={`hover:bg-slate-50/50 transition-colors ${isVaccinatedToday ? 'bg-emerald-50/30' : ''}`}>
                     <td className="px-6 py-4">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="font-mono font-bold text-green-700">{record.regNo}</span>
