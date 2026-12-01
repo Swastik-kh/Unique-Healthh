@@ -421,6 +421,7 @@ export const ChildImmunizationRegistration: React.FC<ChildImmunizationRegistrati
   const isSuperAdmin = currentUser?.role === 'SUPER_ADMIN';
   const childNameRef = useRef<HTMLInputElement>(null);
   const [searchTerm, setSearchTerm] = useState('');
+  const [searchDob, setSearchDob] = useState('');
   const [filterMode, setFilterMode] = useState<'default' | 'today' | 'all_fy' | 'fully_immunized' | 'partially_immunized'>('default');
   const [editingRecordId, setEditingRecordId] = useState<string | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -1477,6 +1478,7 @@ export const ChildImmunizationRegistration: React.FC<ChildImmunizationRegistrati
 
   const filteredRecords = useMemo(() => {
     const query = (searchTerm || '').trim().toLowerCase();
+    const dobQuery = (searchDob || '').trim();
     return (records || [])
       .filter(r => {
         if (!r) return false;
@@ -1501,8 +1503,7 @@ export const ChildImmunizationRegistration: React.FC<ChildImmunizationRegistrati
         return isCurrentFy || isPendingFromPrevFy;
       })
       .filter(r => {
-        if (!query) return true;
-        return (
+        const matchesQuery = !query || (
           (r.childName || '').toLowerCase().includes(query) || 
           matchRegNo(r.regNo, query) ||
           (r.jatCode || '').toLowerCase().includes(query) ||
@@ -1512,6 +1513,8 @@ export const ChildImmunizationRegistration: React.FC<ChildImmunizationRegistrati
           (r.fatherName || '').toLowerCase().includes(query) ||
           (r.phone || '').includes(query)
         );
+        const matchesDob = !dobQuery || (r.dobBs && r.dobBs.replace(/[/]/g, '-') === dobQuery.replace(/[/]/g, '-'));
+        return matchesQuery && matchesDob;
       })
       .sort((a, b) => {
         // Primary sort: Registration Number descending (Sequential)
@@ -2041,25 +2044,48 @@ export const ChildImmunizationRegistration: React.FC<ChildImmunizationRegistrati
             </button>
           </div>
 
-          <div className="relative w-full sm:w-72">
-            <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input 
-              type="text" 
-              value={searchTerm} 
-              onChange={(e) => setSearchTerm(e.target.value)} 
-              placeholder="नाम, दर्ता नं, केन्द्र वा फोन खोज्नुहोस्..." 
-              className="w-full pl-9 pr-8 py-2 rounded-lg border border-slate-300 focus:border-primary-500 focus:ring-4 focus:ring-primary-500/10 outline-none text-sm transition-all" 
-            />
-            {searchTerm && (
-              <button 
-                type="button" 
-                onClick={() => setSearchTerm('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-0.5 rounded-full hover:bg-slate-100 transition-colors"
-                title="खोज हटाउनुहोस्"
-              >
-                <X size={14} />
-              </button>
-            )}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative w-full sm:w-64">
+              <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input 
+                type="text" 
+                value={searchTerm} 
+                onChange={(e) => setSearchTerm(e.target.value)} 
+                placeholder="नाम, दर्ता नं, केन्द्र वा फोन खोज्नुहोस्..." 
+                className="w-full pl-9 pr-8 py-2 rounded-lg border border-slate-300 focus:border-primary-500 focus:ring-4 focus:ring-primary-500/10 outline-none text-sm transition-all" 
+              />
+              {searchTerm && (
+                <button 
+                  type="button" 
+                  onClick={() => setSearchTerm('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-0.5 rounded-full hover:bg-slate-100 transition-colors"
+                  title="खोज हटाउनुहोस्"
+                >
+                  <X size={14} />
+                </button>
+              )}
+            </div>
+            
+            <div className="w-full sm:w-48 relative">
+              <NepaliDatePicker
+                label=""
+                value={searchDob}
+                onChange={setSearchDob}
+                placeholder="जन्म मिति..."
+                hideIcon={false}
+                inputClassName="py-2 text-sm pr-7"
+              />
+              {searchDob && (
+                <button 
+                  type="button" 
+                  onClick={() => setSearchDob('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-0.5 rounded-full hover:bg-slate-100 transition-colors z-10 cursor-pointer"
+                  title="मिति खोज हटाउनुहोस्"
+                >
+                  <X size={14} />
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
