@@ -823,12 +823,100 @@ export const LabBillingReport: React.FC<LabBillingReportProps> = ({
     return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
   }, []);
 
+  // Helper to normalize fiscal year string to standard YYYY/0YY format (e.g. "2083/084")
+  const normalizeFiscalYear = useCallback((fy?: string | null): string => {
+    if (!fy || fy === 'all') return '';
+    const nepaliToEng: Record<string, string> = {
+      '०': '0', '१': '1', '२': '2', '३': '3', '४': '4',
+      '५': '5', '६': '6', '७': '7', '८': '8', '९': '9'
+    };
+    const ascii = String(fy).trim().replace(/[०-९]/g, d => nepaliToEng[d] || d);
+    const cleanDigits = ascii.replace(/[^0-9]/g, '');
+    if (cleanDigits.length === 7) {
+      return `${cleanDigits.slice(0, 4)}/${cleanDigits.slice(4)}`;
+    }
+    if (cleanDigits.length === 6) {
+      return `${cleanDigits.slice(0, 4)}/0${cleanDigits.slice(4)}`;
+    }
+    if (cleanDigits.length === 8) {
+      return `${cleanDigits.slice(0, 4)}/0${cleanDigits.slice(6, 8)}`;
+    }
+    const parts = ascii.split(/[-/]/);
+    if (parts.length === 2) {
+      let y1 = parts[0];
+      let y2 = parts[1];
+      if (y1.length === 2) y1 = '20' + y1;
+      if (y2.length === 2) y2 = '0' + y2;
+      if (y2.length === 4) y2 = '0' + y2.slice(-2);
+      return `${y1}/${y2}`;
+    }
+    return ascii;
+  }, []);
+
+  // Helper to compute standard fiscal year from BS date string
+  const getFiscalYearFromBsDate = useCallback((dateBs?: string): string => {
+    if (!dateBs) return '';
+    const nepaliToEng: Record<string, string> = {
+      '०': '0', '१': '1', '२': '2', '३': '3', '४': '4',
+      '५': '5', '६': '6', '७': '7', '८': '8', '९': '9'
+    };
+    const ascii = String(dateBs).trim().replace(/[०-९]/g, d => nepaliToEng[d] || d);
+    const parts = ascii.split(/[-/.]/);
+    if (parts.length >= 2) {
+      let yearNum = parseInt(parts[0], 10);
+      let monthNum = parseInt(parts[1], 10);
+      if (yearNum < 1000 && parts.length >= 3 && parseInt(parts[2], 10) > 1000) {
+        yearNum = parseInt(parts[2], 10);
+        monthNum = parseInt(parts[1], 10);
+      }
+      if (!isNaN(yearNum) && !isNaN(monthNum)) {
+        if (monthNum >= 4) {
+          const nextYearShort = (yearNum + 1) % 100;
+          const nextYearStr = nextYearShort < 10 ? `00${nextYearShort}` : `0${nextYearShort}`;
+          return `${yearNum}/${nextYearStr}`; // e.g. "2083/084"
+        } else {
+          const prevYear = yearNum - 1;
+          const yearShort = yearNum % 100;
+          const yearStr = yearShort < 10 ? `00${yearShort}` : `0${yearShort}`;
+          return `${prevYear}/${yearStr}`; // e.g. "2082/083"
+        }
+      }
+    }
+    return '';
+  }, []);
+
+  // Robust check if record matches selected fiscal year (handles 2083/84, 2083/084, Devanagari, and date-derived fallback)
+  const isFiscalYearMatch = useCallback((recordFiscalYear?: string, rawDate?: string, targetFiscalYear?: string): boolean => {
+    if (!targetFiscalYear || targetFiscalYear === 'all') return true;
+    const targetNorm = normalizeFiscalYear(targetFiscalYear);
+    if (!targetNorm) return true;
+
+    // 1. Direct normalized match from record's fiscalYear field
+    if (recordFiscalYear) {
+      const recFyNorm = normalizeFiscalYear(recordFiscalYear);
+      if (recFyNorm && recFyNorm === targetNorm) {
+        return true;
+      }
+    }
+
+    // 2. Fallback / supplement: check calculated fiscal year from BS date
+    if (rawDate) {
+      const dateFy = getFiscalYearFromBsDate(rawDate);
+      const dateFyNorm = normalizeFiscalYear(dateFy);
+      if (dateFyNorm && dateFyNorm === targetNorm) {
+        return true;
+      }
+    }
+
+    return false;
+  }, [normalizeFiscalYear, getFiscalYearFromBsDate]);
+
   const matchesPeriodFilter = useCallback((rawDate?: string, recordFiscalYear?: string): boolean => {
     if (dateFilterMode === 'dateRange') {
       const normFrom = normalizeBsDateForCompare(fromDateBs);
       const normTo = normalizeBsDateForCompare(toDateBs);
       if (!normFrom && !normTo) {
-        return recordFiscalYear?.trim() === selectedFiscalYear?.trim();
+        return isFiscalYearMatch(recordFiscalYear, rawDate, selectedFiscalYear);
       }
       const normRec = normalizeBsDateForCompare(rawDate);
       if (!normRec) return false;
@@ -837,7 +925,7 @@ export const LabBillingReport: React.FC<LabBillingReportProps> = ({
       return true;
     }
 
-    const fyMatch = recordFiscalYear?.trim() === selectedFiscalYear?.trim();
+    const fyMatch = isFiscalYearMatch(recordFiscalYear, rawDate, selectedFiscalYear);
     if (!fyMatch) return false;
 
     if (selectedMonth !== 'all') {
@@ -848,12 +936,28 @@ export const LabBillingReport: React.FC<LabBillingReportProps> = ({
       const engDateStr = String(rawDate || '').trim().replace(/[०-९]/g, d => nepaliToEng[d] || d);
       const dateParts = engDateStr.split(/[-/.]/);
       if (dateParts.length < 2) return false;
+
+      let recordMonthParsed = NaN;
+      if (dateParts.length >= 3) {
+        const p0 = parseInt(dateParts[0], 10);
+        const p1 = parseInt(dateParts[1], 10);
+        const p2 = parseInt(dateParts[2], 10);
+        if (p0 > 1000) {
+          recordMonthParsed = p1;
+        } else if (p2 > 1000) {
+          recordMonthParsed = p1;
+        } else {
+          recordMonthParsed = p1;
+        }
+      } else {
+        recordMonthParsed = parseInt(dateParts[1], 10);
+      }
+
       const targetMonthParsed = parseInt(selectedMonth, 10);
-      const recordMonthParsed = parseInt(dateParts[1], 10);
-      if (targetMonthParsed !== recordMonthParsed) return false;
+      if (isNaN(recordMonthParsed) || targetMonthParsed !== recordMonthParsed) return false;
     }
     return true;
-  }, [dateFilterMode, fromDateBs, toDateBs, selectedFiscalYear, selectedMonth, normalizeBsDateForCompare]);
+  }, [dateFilterMode, fromDateBs, toDateBs, selectedFiscalYear, selectedMonth, normalizeBsDateForCompare, isFiscalYearMatch]);
 
   // Custom wording for header
   const buildReportTitle = useCallback(() => {

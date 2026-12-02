@@ -32,6 +32,50 @@ const PRESET_PERIODS = [
   { value: 'all', label: 'वार्षिक / सबै महिना (All Months)', text: 'श्रावण देखि आषाढ' },
 ];
 
+const normalizeFy = (fy?: string | null): string => {
+  if (!fy || fy === 'all') return '';
+  const ascii = String(fy).replace(/[०-९]/g, d => "०१२३४५६७८९".indexOf(d).toString()).trim();
+  const clean = ascii.replace(/[^0-9]/g, '');
+  if (clean.length === 7) return `${clean.slice(0, 4)}/${clean.slice(4)}`;
+  if (clean.length === 6) return `${clean.slice(0, 4)}/0${clean.slice(4)}`;
+  if (clean.length === 8) return `${clean.slice(0, 4)}/0${clean.slice(6, 8)}`;
+  const parts = ascii.split(/[-/]/);
+  if (parts.length === 2) {
+    let y1 = parts[0];
+    let y2 = parts[1];
+    if (y1.length === 2) y1 = '20' + y1;
+    if (y2.length === 2) y2 = '0' + y2;
+    if (y2.length === 4) y2 = '0' + y2.slice(-2);
+    return `${y1}/${y2}`;
+  }
+  return ascii;
+};
+
+const getFyFromBsDate = (dateBs?: string): string => {
+  if (!dateBs) return '';
+  const ascii = String(dateBs).replace(/[०-९]/g, d => "०१२३४५६७८९".indexOf(d).toString()).trim();
+  const parts = ascii.split(/[-/.]/);
+  if (parts.length >= 2) {
+    let y = parseInt(parts[0], 10);
+    let m = parseInt(parts[1], 10);
+    if (y < 1000 && parts.length >= 3 && parseInt(parts[2], 10) > 1000) {
+      y = parseInt(parts[2], 10);
+      m = parseInt(parts[1], 10);
+    }
+    if (!isNaN(y) && !isNaN(m)) {
+      if (m >= 4) {
+        const next = (y + 1) % 100;
+        return `${y}/${next < 10 ? '00' : '0'}${next}`;
+      } else {
+        const prev = y - 1;
+        const shortY = y % 100;
+        return `${prev}/${shortY < 10 ? '00' : '0'}${shortY}`;
+      }
+    }
+  }
+  return '';
+};
+
 interface AmbulanceProtsahanBharpaiModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -153,19 +197,29 @@ export const AmbulanceProtsahanBharpaiModal: React.FC<AmbulanceProtsahanBharpaiM
       ? []
       : selectedPeriodValue.split(',').map(m => parseInt(m.trim()));
 
-    return ambulanceRecords.filter(record => {
-      // Fiscal Year match
-      if (selectedFy && record.fiscalYear?.trim() !== selectedFy.trim()) {
-        return false;
+    return (ambulanceRecords || []).filter(record => {
+      // Fiscal Year match (normalized with dateBs fallback)
+      if (selectedFy && selectedFy !== 'all') {
+        const targetFyNorm = normalizeFy(selectedFy);
+        const recFyNorm = normalizeFy(record.fiscalYear);
+        const dateFyNorm = normalizeFy(getFyFromBsDate(record.dateBs));
+        const matches = (recFyNorm && recFyNorm === targetFyNorm) || (dateFyNorm && dateFyNorm === targetFyNorm);
+        if (!matches) {
+          return false;
+        }
       }
 
       // Month match
       if (selectedPeriodValue !== 'all' && activeMonths.length > 0) {
         const dateStr = record.dateBs || '';
-        const dateParts = dateStr.split(/[-/]/);
+        const ascii = String(dateStr).replace(/[०-९]/g, d => "०१२३४५६७८९".indexOf(d).toString()).trim();
+        const dateParts = ascii.split(/[-/.]/);
         if (dateParts.length < 2) return false;
-        const recordMonthParsed = parseInt(dateParts[1]);
-        if (!activeMonths.includes(recordMonthParsed)) {
+        let recordMonthParsed = parseInt(dateParts[1], 10);
+        if (dateParts.length >= 3 && parseInt(dateParts[0], 10) < 1000 && parseInt(dateParts[2], 10) > 1000) {
+          recordMonthParsed = parseInt(dateParts[1], 10);
+        }
+        if (isNaN(recordMonthParsed) || !activeMonths.includes(recordMonthParsed)) {
           return false;
         }
       }

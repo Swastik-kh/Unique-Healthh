@@ -108,39 +108,53 @@ export const AmbulanceSewa: React.FC<AmbulanceSewaProps> = ({
   const normalizeFiscalYearStr = (fy?: string): string => {
     if (!fy || fy === 'all') return 'all';
     const clean = normalizeToEngDigits(fy).replace(/\s+/g, '');
+    const cleanDigits = clean.replace(/[^0-9]/g, '');
+    if (cleanDigits.length === 7) {
+      return `${cleanDigits.slice(0, 4)}/${cleanDigits.slice(4)}`;
+    }
+    if (cleanDigits.length === 6) {
+      return `${cleanDigits.slice(0, 4)}/0${cleanDigits.slice(4)}`;
+    }
+    if (cleanDigits.length === 8) {
+      return `${cleanDigits.slice(0, 4)}/0${cleanDigits.slice(6, 8)}`;
+    }
     const parts = clean.split(/[-/]/);
     if (parts.length === 2) {
       let y1 = parts[0];
       let y2 = parts[1];
       if (y1.length === 2) y1 = '20' + y1;
-      if (y2.length === 3 && y2.startsWith('0')) y2 = y2.slice(1);
-      if (y2.length === 4) y2 = y2.slice(-2);
+      if (y2.length === 2) y2 = '0' + y2;
+      if (y2.length === 4) y2 = '0' + y2.slice(-2);
       return `${y1}/${y2}`;
     }
     return clean;
   };
 
   const getFiscalYearFromBsDate = (dateBs?: string, fallbackFy?: string): string => {
-    if (!dateBs) return normalizeFiscalYearStr(fallbackFy || currentFiscalYear || '2083/84');
+    if (!dateBs) return normalizeFiscalYearStr(fallbackFy || currentFiscalYear || '2083/084');
     const cleanDate = normalizeToEngDigits(dateBs);
     const parts = cleanDate.split(/[-/.]/);
     if (parts.length >= 2) {
-      const yearNum = parseInt(parts[0], 10);
-      const monthNum = parseInt(parts[1], 10);
+      let yearNum = parseInt(parts[0], 10);
+      let monthNum = parseInt(parts[1], 10);
+      if (yearNum < 1000 && parts.length >= 3 && parseInt(parts[2], 10) > 1000) {
+        yearNum = parseInt(parts[2], 10);
+        monthNum = parseInt(parts[1], 10);
+      }
       if (!isNaN(yearNum) && !isNaN(monthNum)) {
         if (monthNum >= 4) {
           const nextYearShort = (yearNum + 1) % 100;
-          const nextYearStr = nextYearShort < 10 ? `0${nextYearShort}` : `${nextYearShort}`;
-          return `${yearNum}/${nextYearStr}`; // e.g. "2083/84"
+          const nextYearStr = nextYearShort < 10 ? `00${nextYearShort}` : `0${nextYearShort}`;
+          return `${yearNum}/${nextYearStr}`; // e.g. "2083/084"
         } else {
           const prevYear = yearNum - 1;
           const yearShort = yearNum % 100;
-          const yearStr = yearShort < 10 ? `0${yearShort}` : `${yearShort}`;
-          return `${prevYear}/${yearStr}`; // e.g. "2082/83"
+          const yearStr = yearShort < 10 ? `00${yearShort}` : `0${yearShort}`;
+          return `${prevYear}/${yearStr}`; // e.g. "2082/083"
         }
       }
     }
-    return normalizeFiscalYearStr(fallbackFy || currentFiscalYear || '2083/84');
+    return normalizeFiscalYearStr(fallbackFy || currentFiscalYear || '2083/084');
   };
 
   const getMonthFromBsDate = (dateBs?: string): string => {
@@ -358,7 +372,7 @@ export const AmbulanceSewa: React.FC<AmbulanceSewaProps> = ({
     const recordDateBs = formData.dateBs || getInitialMitiValue();
     const record: AmbulanceRecord = {
       id: editingRecord?.id || `AMB-${Date.now()}`,
-      fiscalYear: getFiscalYearFromBsDate(recordDateBs, currentFiscalYear),
+      fiscalYear: getFiscalYearFromBsDate(recordDateBs, editingRecord?.fiscalYear || currentFiscalYear),
       dateBs: recordDateBs,
       serviceSeekerId: formData.serviceSeekerId,
       patientName: formData.patientName || '',
@@ -432,7 +446,7 @@ export const AmbulanceSewa: React.FC<AmbulanceSewaProps> = ({
     const expDateBs = expenseFormData.dateBs || getInitialMitiValue();
     const expRecord: AmbulanceExpenseRecord = {
       id: editingExpense?.id || `AMB-EXP-${Date.now()}`,
-      fiscalYear: getFiscalYearFromBsDate(expDateBs, currentFiscalYear),
+      fiscalYear: getFiscalYearFromBsDate(expDateBs, editingExpense?.fiscalYear || currentFiscalYear),
       dateBs: expDateBs,
       expenseCategory: expenseFormData.expenseCategory || 'fuel',
       amount: Number(expenseFormData.amount) || 0,
