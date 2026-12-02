@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { 
   Syringe, 
   Calendar, 
@@ -15,12 +15,26 @@ import {
   Info,
   Filter,
   Printer,
-  ArrowDownToLine
+  ArrowDownToLine,
+  ClipboardList,
+  FlaskConical,
+  ChevronDown,
+  ChevronUp
 } from 'lucide-react';
 import { db, safeEncodeKey, sanitizeOrgName } from '../firebase';
-import { ref, onValue, set, remove } from 'firebase/database';
+import { ref, onValue, set, remove, get } from 'firebase/database';
 import { ChildImmunizationRecord, GarbhawatiPatient } from '../types/healthTypes';
 import { OrganizationSettings } from '../types/coreTypes';
+import { SessionVaccineLedger } from './SessionVaccineLedger';
+import { VialOpeningRecords } from './VialOpeningRecords';
+import {
+  NEPALI_MONTHS,
+  VACCINE_ITEMS,
+  SUPPLY_ITEMS,
+  getMonthFromBsDate,
+  getPreviousFiscalYearKey,
+  calculateBalance
+} from '../lib/vaccineInventoryUtils';
 
 interface VaccineInventoryMonthlyProps {
   currentFiscalYear: string;
@@ -31,46 +45,14 @@ interface VaccineInventoryMonthlyProps {
   showSettings?: boolean;
 }
 
-const NEPALI_MONTHS = [
-  'साउन', 'भदौ', 'असोज', 'कात्तिक', 'मंसिर', 'पुस', 'माघ', 'फागुन', 'चैत', 'वैशाख', 'जेठ', 'असार'
-];
-
-const VACCINE_ITEMS = [
-  { id: 'bcg', label: 'BCG (बि.सि.जि.)', name: 'BCG' },
-  { id: 'dpt', label: 'DPT (डी.पी.टी. - १, २, ३)', name: 'DPT' },
-  { id: 'opv', label: 'OPV (ओ.पी.भी. - १, २, ३)', name: 'OPV' },
-  { id: 'rota', label: 'Rota (रोटा - १, २)', name: 'Rota' },
-  { id: 'pcv', label: 'PCV (पी.सी.भी. - १, २, ३)', name: 'PCV' },
-  { id: 'fipv', label: 'FIPV (एफ.आई.पी.भी. - १, २)', name: 'FIPV' },
-  { id: 'mr', label: 'MR (एम.आर. - १, २)', name: 'MR' },
-  { id: 'je', label: 'JE (जे.ई.)', name: 'JE' },
-  { id: 'typhoid', label: 'Typhoid (टाईफाईड)', name: 'Typhoid' },
-  { id: 'hpv', label: 'HPV (एच.पी.भी.)', name: 'HPV' },
-  { id: 'td', label: 'TD (टी.डी. - गर्भवती महिला)', name: 'TD' }
-];
-
-const SUPPLY_ITEMS = [
-  { id: 's_05', name: 's_0_05_ml_AD_syringe', label: '0.05 ml AD Syringe' },
-  { id: 's_1', name: 's_0_1_ml_AD_syringe', label: '0.1 ml AD Syringe' },
-  { id: 's_5_ml', name: 's_0_5_ml_AD_syringe', label: '0.5 ml AD Syringe' },
-  { id: 's_2_rec', name: 's_2_ml_reconstituent_syringe', label: '2 ml Reconstituent Syringe' },
-  { id: 's_5_rec', name: 's_5_ml_reconstituent_syringe', label: '5 ml Reconstituent Syringe' },
-  { id: 'fid_card', name: 'fid_card', label: 'FID Card (खोप कार्ड)' },
-  { id: 'safety_box', name: 'safety_box', label: 'Safety Box (सुरक्षित बाकस)' }
-];
-
-const getMonthFromBsDate = (dateBs?: string | null): string | null => {
-  if (!dateBs) return null;
-  const parts = dateBs.split(/[-/]/);
-  if (parts.length < 2) return null;
-  const monthNum = parseInt(parts[1], 10);
-  if (isNaN(monthNum) || monthNum < 1 || monthNum > 12) return null;
-  
-  const monthNames = [
-    'वैशाख', 'जेठ', 'असार', 'साउन', 'भदौ', 'असोज', 'कात्तिक', 'मंसिर', 'पुस', 'माघ', 'फागुन', 'चैत'
-  ];
-  return monthNames[monthNum - 1] || null;
-};
+interface MonthClosingEntry {
+  month: string;
+  opening: number;
+  received: number;
+  expended: number;
+  closing: number;
+  hasRecord: boolean;
+}
 
 export const VaccineInventoryMonthly: React.FC<VaccineInventoryMonthlyProps> = ({
   currentFiscalYear,
@@ -80,6 +62,7 @@ export const VaccineInventoryMonthly: React.FC<VaccineInventoryMonthlyProps> = (
   garbhawatiPatients = [],
   showSettings
 }) => {
+  const [inventorySubTab, setInventorySubTab] = useState<'monthly' | 'session_ledger' | 'vial_opening'>('monthly');
   const [selectedMonth, setSelectedMonth] = useState<string>('साउन');
   const [vaccineInputs, setVaccineInputs] = useState<Record<string, number>>({});
   const [vaccineExpenses, setVaccineExpenses] = useState<Record<string, number>>({});
@@ -92,13 +75,20 @@ export const VaccineInventoryMonthly: React.FC<VaccineInventoryMonthlyProps> = (
   
   // Summary lists month filter selection
   const [summaryMonth, setSummaryMonth] = useState<string>('all');
+  const [showVaccineMonthBreakdown, setShowVaccineMonthBreakdown] = useState<boolean>(false);
+  const [showSupplyMonthBreakdown, setShowSupplyMonthBreakdown] = useState<boolean>(false);
+  const [breakdownVaccineKey, setBreakdownVaccineKey] = useState<string>('BCG');
+  const [breakdownSupplyKey, setBreakdownSupplyKey] = useState<string>('s_0_05_ml_AD_syringe');
   
   const [monthlyRecords, setMonthlyRecords] = useState<Record<string, any>>({});
+  const [prevFiscalYearRecords, setPrevFiscalYearRecords] = useState<Record<string, any>>({});
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const pendingExpensePrefillRef = useRef<{ month: string; expenses: Record<string, number> } | null>(null);
 
   const fiscalYearClean = currentFiscalYear.replace('/', '-');
+  const prevFiscalYearClean = useMemo(() => getPreviousFiscalYearKey(fiscalYearClean), [fiscalYearClean]);
 
   // Load monthly receipts from database
   useEffect(() => {
@@ -122,6 +112,24 @@ export const VaccineInventoryMonthly: React.FC<VaccineInventoryMonthlyProps> = (
 
     return () => unsubscribe();
   }, [activeOrgName, fiscalYearClean]);
+
+  // Load previous FY monthly receipts for opening balance in whole-FY view
+  useEffect(() => {
+    if (!activeOrgName || !prevFiscalYearClean) {
+      setPrevFiscalYearRecords({});
+      return;
+    }
+    const encodedOrgName = sanitizeOrgName(activeOrgName);
+    const prevReceiptsRef = ref(db, `orgData/${encodedOrgName}/vaccineReceipts/${prevFiscalYearClean}`);
+    const unsubscribe = onValue(prevReceiptsRef, (snapshot) => {
+      const val = snapshot.val();
+      setPrevFiscalYearRecords(val || {});
+    }, () => {
+      setPrevFiscalYearRecords({});
+    });
+
+    return () => unsubscribe();
+  }, [activeOrgName, prevFiscalYearClean]);
 
   // Load a record for editing
   const loadMonthRecordForEdit = (monthName: string) => {
@@ -162,19 +170,33 @@ export const VaccineInventoryMonthly: React.FC<VaccineInventoryMonthlyProps> = (
   // Pre-fill form when selected month changes
   useEffect(() => {
     const record = monthlyRecords[selectedMonth];
+    const vInputs: Record<string, number> = {};
+    const vExps: Record<string, number> = {};
+    const sInputs: Record<string, number> = {};
+    const sExps: Record<string, number> = {};
+
     if (record) {
-      const vInputs: Record<string, number> = {};
-      const vExps: Record<string, number> = {};
       VACCINE_ITEMS.forEach(v => {
         vInputs[v.name] = record.vaccines?.[v.name] || 0;
         vExps[v.name] = record.vaccineExpenses?.[v.name] || 0;
       });
-      const sInputs: Record<string, number> = {};
-      const sExps: Record<string, number> = {};
       SUPPLY_ITEMS.forEach(s => {
         sInputs[s.name] = record.supplies?.[s.name] || 0;
         sExps[s.name] = record.supplyExpenses?.[s.name] || 0;
       });
+    }
+
+    const pending = pendingExpensePrefillRef.current;
+    if (pending && pending.month === selectedMonth) {
+      VACCINE_ITEMS.forEach(v => {
+        if (pending.expenses[v.name] !== undefined) {
+          vExps[v.name] = pending.expenses[v.name];
+        }
+      });
+      pendingExpensePrefillRef.current = null;
+    }
+
+    if (record || Object.keys(vExps).length > 0) {
       setVaccineInputs(vInputs);
       setVaccineExpenses(vExps);
       setSupplyInputs(sInputs);
@@ -186,6 +208,18 @@ export const VaccineInventoryMonthly: React.FC<VaccineInventoryMonthlyProps> = (
       setSupplyExpenses({});
     }
   }, [selectedMonth, monthlyRecords]);
+
+  const handlePrefillFromSessionLedger = (monthName: string, expensesByVaccine: Record<string, number>) => {
+    pendingExpensePrefillRef.current = { month: monthName, expenses: expensesByVaccine };
+    setInventorySubTab('monthly');
+    setSelectedMonth(monthName);
+    setVaccineExpenses(prev => ({ ...prev, ...expensesByVaccine }));
+    setSuccessMsg(`${monthName} महिनाको सेसन खर्च फारममा सारियो। सुरक्षित गर्न 'रेकर्ड सुरक्षित गर्नुहोस्' बटन थिच्नुहोस्। (स्वतः सुरक्षित भएको छैन)`);
+    setTimeout(() => {
+      const formEl = document.getElementById('monthly-receipt-form');
+      if (formEl) formEl.scrollIntoView({ behavior: 'smooth' });
+    }, 150);
+  };
 
   // Reset current form inputs
   const handleResetForm = () => {
@@ -277,12 +311,29 @@ export const VaccineInventoryMonthly: React.FC<VaccineInventoryMonthlyProps> = (
       const encodedOrgName = sanitizeOrgName(activeOrgName);
       const recordRef = ref(db, `orgData/${encodedOrgName}/vaccineReceipts/${fiscalYearClean}/${selectedMonth}`);
       
+      // Read-merge-write so extra fields written by mobile app (e.g. updatedBy, updatedByName) are preserved
+      const existingSnap = await get(recordRef);
+      const existingData = existingSnap.exists() && existingSnap.val() ? existingSnap.val() : {};
+
       await set(recordRef, {
+        ...existingData,
         month: selectedMonth,
-        vaccines: vaccinesToSave,
-        supplies: suppliesToSave,
-        vaccineExpenses: vaccineExpensesToSave,
-        supplyExpenses: supplyExpensesToSave,
+        vaccines: {
+          ...(existingData.vaccines || {}),
+          ...vaccinesToSave
+        },
+        supplies: {
+          ...(existingData.supplies || {}),
+          ...suppliesToSave
+        },
+        vaccineExpenses: {
+          ...(existingData.vaccineExpenses || {}),
+          ...vaccineExpensesToSave
+        },
+        supplyExpenses: {
+          ...(existingData.supplyExpenses || {}),
+          ...supplyExpensesToSave
+        },
         updatedAt: new Date().toISOString()
       });
 
@@ -403,20 +454,72 @@ export const VaccineInventoryMonthly: React.FC<VaccineInventoryMonthlyProps> = (
     return stats;
   }, [bachhaImmunizationRecords, garbhawatiPatients, currentFiscalYear, summaryMonth]);
 
-  // Aggregate total received and expended quantities per item for the whole fiscal year or filtered by summaryMonth
+  const hasPrevFyData = useMemo(
+    () => Object.keys(prevFiscalYearRecords || {}).length > 0,
+    [prevFiscalYearRecords]
+  );
+
+  // Previous FY ending balance per item (sum of received - expended across previous FY months)
+  const prevFyEndingBalances = useMemo(() => {
+    const vaccinesBal: Record<string, number> = {};
+    const suppliesBal: Record<string, number> = {};
+    VACCINE_ITEMS.forEach(v => { vaccinesBal[v.name] = 0; });
+    SUPPLY_ITEMS.forEach(s => { suppliesBal[s.name] = 0; });
+
+    Object.values(prevFiscalYearRecords || {}).forEach((record: any) => {
+      if (!record) return;
+      if (record.vaccines) {
+        Object.entries(record.vaccines).forEach(([name, qty]) => {
+          if (vaccinesBal[name] !== undefined) vaccinesBal[name] += Number(qty) || 0;
+        });
+      }
+      if (record.vaccineExpenses) {
+        Object.entries(record.vaccineExpenses).forEach(([name, qty]) => {
+          if (vaccinesBal[name] !== undefined) vaccinesBal[name] -= Number(qty) || 0;
+        });
+      }
+      if (record.supplies) {
+        Object.entries(record.supplies).forEach(([name, qty]) => {
+          if (suppliesBal[name] !== undefined) suppliesBal[name] += Number(qty) || 0;
+        });
+      }
+      if (record.supplyExpenses) {
+        Object.entries(record.supplyExpenses).forEach(([name, qty]) => {
+          if (suppliesBal[name] !== undefined) suppliesBal[name] -= Number(qty) || 0;
+        });
+      }
+    });
+
+    return { vaccinesBal, suppliesBal };
+  }, [prevFiscalYearRecords]);
+
+  // Aggregate total received, expended, opening, and balance per item + month-wise closing balances
   const cumulativeStats = useMemo(() => {
     const vaccineTotals: Record<string, number> = {};
     const vaccineExpTotals: Record<string, number> = {};
+    const vaccineOpenings: Record<string, number> = {};
+    const vaccineBalances: Record<string, number> = {};
     const supplyTotals: Record<string, number> = {};
     const supplyExpTotals: Record<string, number> = {};
+    const supplyOpenings: Record<string, number> = {};
+    const supplyBalances: Record<string, number> = {};
+
+    const monthWiseVaccines: Record<string, MonthClosingEntry[]> = {};
+    const monthWiseSupplies: Record<string, MonthClosingEntry[]> = {};
 
     VACCINE_ITEMS.forEach(v => { 
       vaccineTotals[v.name] = 0; 
       vaccineExpTotals[v.name] = 0;
+      vaccineOpenings[v.name] = summaryMonth === 'all' && hasPrevFyData ? (prevFyEndingBalances.vaccinesBal[v.name] || 0) : 0;
+      vaccineBalances[v.name] = 0;
+      monthWiseVaccines[v.name] = [];
     });
     SUPPLY_ITEMS.forEach(s => { 
       supplyTotals[s.name] = 0; 
       supplyExpTotals[s.name] = 0;
+      supplyOpenings[s.name] = summaryMonth === 'all' && hasPrevFyData ? (prevFyEndingBalances.suppliesBal[s.name] || 0) : 0;
+      supplyBalances[s.name] = 0;
+      monthWiseSupplies[s.name] = [];
     });
 
     Object.entries(monthlyRecords).forEach(([monthName, record]: [string, any]) => {
@@ -452,13 +555,69 @@ export const VaccineInventoryMonthly: React.FC<VaccineInventoryMonthlyProps> = (
       }
     });
 
+    VACCINE_ITEMS.forEach(v => {
+      vaccineBalances[v.name] = calculateBalance(
+        vaccineOpenings[v.name],
+        vaccineTotals[v.name],
+        vaccineExpTotals[v.name]
+      );
+
+      let runningOpening = hasPrevFyData ? (prevFyEndingBalances.vaccinesBal[v.name] || 0) : 0;
+      NEPALI_MONTHS.forEach(m => {
+        const rec = monthlyRecords[m];
+        const received = Number(rec?.vaccines?.[v.name]) || 0;
+        const expended = Number(rec?.vaccineExpenses?.[v.name]) || 0;
+        const closing = calculateBalance(runningOpening, received, expended);
+        monthWiseVaccines[v.name].push({
+          month: m,
+          opening: runningOpening,
+          received,
+          expended,
+          closing,
+          hasRecord: Boolean(rec)
+        });
+        runningOpening = closing;
+      });
+    });
+
+    SUPPLY_ITEMS.forEach(s => {
+      supplyBalances[s.name] = calculateBalance(
+        supplyOpenings[s.name],
+        supplyTotals[s.name],
+        supplyExpTotals[s.name]
+      );
+
+      let runningOpening = hasPrevFyData ? (prevFyEndingBalances.suppliesBal[s.name] || 0) : 0;
+      NEPALI_MONTHS.forEach(m => {
+        const rec = monthlyRecords[m];
+        const received = Number(rec?.supplies?.[s.name]) || 0;
+        const expended = Number(rec?.supplyExpenses?.[s.name]) || 0;
+        const closing = calculateBalance(runningOpening, received, expended);
+        monthWiseSupplies[s.name].push({
+          month: m,
+          opening: runningOpening,
+          received,
+          expended,
+          closing,
+          hasRecord: Boolean(rec)
+        });
+        runningOpening = closing;
+      });
+    });
+
     return { 
+      vaccinesOpen: vaccineOpenings,
       vaccinesRec: vaccineTotals, 
-      vaccinesExp: vaccineExpTotals, 
+      vaccinesExp: vaccineExpTotals,
+      vaccinesBal: vaccineBalances,
+      suppliesOpen: supplyOpenings,
       suppliesRec: supplyTotals, 
-      suppliesExp: supplyExpTotals 
+      suppliesExp: supplyExpTotals,
+      suppliesBal: supplyBalances,
+      monthWiseVaccines,
+      monthWiseSupplies
     };
-  }, [monthlyRecords, summaryMonth]);
+  }, [monthlyRecords, summaryMonth, hasPrevFyData, prevFyEndingBalances]);
 
   const handlePrintHistory = () => {
     const filteredMonths = NEPALI_MONTHS.filter(m => filterMonth === 'all' || filterMonth === m);
@@ -496,12 +655,15 @@ export const VaccineInventoryMonthly: React.FC<VaccineInventoryMonthlyProps> = (
            const vRec = rec.vaccines?.[v.name] || 0;
            const vExp = rec.vaccineExpenses?.[v.name] || 0;
            if (vRec === 0 && vExp === 0) return;
+           const vBal = vRec - vExp;
+           const balClass = vBal <= 0 ? 'text-red-600 font-bold' : 'text-blue-700 font-bold';
            rows += `
              <tr>
                <td class="text-center font-bold">${m}</td>
                <td class="font-bold">${v.label}</td>
                <td class="text-center font-mono">${toNepaliDigits(vRec)} Doses</td>
                <td class="text-center font-mono">${toNepaliDigits(vExp)} Doses</td>
+               <td class="text-center font-mono ${balClass}">${toNepaliDigits(vBal)} Doses</td>
              </tr>
            `;
         });
@@ -511,12 +673,15 @@ export const VaccineInventoryMonthly: React.FC<VaccineInventoryMonthlyProps> = (
            const sRec = rec.supplies?.[s.name] || 0;
            const sExp = rec.supplyExpenses?.[s.name] || 0;
            if (sRec === 0 && sExp === 0) return;
+           const sBal = sRec - sExp;
+           const balClass = sBal <= 0 ? 'text-red-600 font-bold' : 'text-blue-700 font-bold';
            rows += `
              <tr>
                <td class="text-center font-bold">${m}</td>
                <td class="font-bold">${s.label}</td>
                <td class="text-center font-mono">${toNepaliDigits(sRec)} थान</td>
                <td class="text-center font-mono">${toNepaliDigits(sExp)} थान</td>
+               <td class="text-center font-mono ${balClass}">${toNepaliDigits(sBal)} थान</td>
              </tr>
            `;
         });
@@ -524,7 +689,7 @@ export const VaccineInventoryMonthly: React.FC<VaccineInventoryMonthlyProps> = (
         return rows || `
           <tr>
             <td class="text-center font-bold">${m}</td>
-            <td colspan="3" class="text-center italic text-slate-400">कुनै रेकर्ड छैन</td>
+            <td colspan="4" class="text-center italic text-slate-400">कुनै रेकर्ड छैन</td>
           </tr>
         `;
       }).join('');
@@ -549,34 +714,48 @@ export const VaccineInventoryMonthly: React.FC<VaccineInventoryMonthlyProps> = (
           typeLabel = 'थान';
         }
 
+        const balVal = receivedVal - expendedVal;
+        const balClass = balVal <= 0 ? 'text-red-600 font-bold' : 'text-blue-700 font-bold';
+
         return `
           <tr>
             <td class="text-center font-bold">${m}</td>
             <td class="font-bold">${itemLabel}</td>
             <td class="text-center font-mono text-indigo-700 font-bold">${toNepaliDigits(receivedVal)} ${typeLabel}</td>
             <td class="text-center font-mono text-rose-600 font-bold">${toNepaliDigits(expendedVal)} ${typeLabel}</td>
-            <td class="text-center font-mono font-bold">${toNepaliDigits(Math.max(0, receivedVal - expendedVal))} ${typeLabel}</td>
+            <td class="text-center font-mono ${balClass}">${toNepaliDigits(balVal)} ${typeLabel}</td>
           </tr>
         `;
       }).join('');
     }
 
-    const tableHeadersHtml = filterItem === 'all' ? `
-      <tr>
-        <th class="p-2 text-center" style="width: 15%">महिना</th>
-        <th class="p-2 text-left" style="width: 45%">विवरण</th>
-        <th class="p-2 text-center" style="width: 20%">प्राप्त</th>
-        <th class="p-2 text-center" style="width: 20%">खर्च</th>
-      </tr>
-    ` : `
+    const tableHeadersHtml = `
       <tr>
         <th class="p-2 text-center" style="width: 15%">महिना</th>
         <th class="p-2 text-left" style="width: 35%">विवरण</th>
-        <th class="p-2 text-center" style="width: 15%">प्राप्त</th>
-        <th class="p-2 text-center" style="width: 15%">खर्च</th>
-        <th class="p-2 text-center" style="width: 20%">बाँकी</th>
+        <th class="p-2 text-center" style="width: 16%">प्राप्त</th>
+        <th class="p-2 text-center" style="width: 16%">खर्च</th>
+        <th class="p-2 text-center" style="width: 18%">मौज्दात (Balance)</th>
       </tr>
     `;
+
+    const summaryVaccineRowsHtml = VACCINE_ITEMS.map(v => {
+      const open = cumulativeStats.vaccinesOpen[v.name] || 0;
+      const rec = cumulativeStats.vaccinesRec[v.name] || 0;
+      const exp = cumulativeStats.vaccinesExp[v.name] || 0;
+      const bal = cumulativeStats.vaccinesBal[v.name] || 0;
+      if (open === 0 && rec === 0 && exp === 0) return '';
+      const balClass = bal <= 0 ? 'text-red-600 font-bold' : 'text-blue-700 font-bold';
+      return `
+        <tr>
+          <td class="font-bold">${v.label}</td>
+          ${summaryMonth === 'all' && hasPrevFyData ? `<td class="text-center font-mono">${toNepaliDigits(open)}</td>` : ''}
+          <td class="text-center font-mono">${toNepaliDigits(rec)}</td>
+          <td class="text-center font-mono">${toNepaliDigits(exp)}</td>
+          <td class="text-center font-mono ${balClass}">${toNepaliDigits(bal)}</td>
+        </tr>
+      `;
+    }).join('');
 
     const iframe = document.createElement('iframe');
     iframe.style.position = 'fixed';
@@ -613,6 +792,8 @@ export const VaccineInventoryMonthly: React.FC<VaccineInventoryMonthlyProps> = (
           .text-center { text-align: center; }
           .text-right { text-align: right; }
           .font-bold { font-weight: bold; }
+          .text-red-600 { color: #dc2626; }
+          .text-blue-700 { color: #1d4ed8; }
         </style>
       </head>
       <body>
@@ -636,6 +817,24 @@ export const VaccineInventoryMonthly: React.FC<VaccineInventoryMonthlyProps> = (
             ${tableRowsHtml || '<tr><td colspan="5" class="text-center py-8 italic text-slate-400">कुनै रेकर्ड फेला परेन।</td></tr>'}
           </tbody>
         </table>
+
+        ${summaryVaccineRowsHtml ? `
+          <h3 class="text-sm font-bold text-slate-800 mb-2">खोप मौज्दात सारांश (${summaryMonth === 'all' ? 'सबै महिना' : summaryMonth})</h3>
+          <table>
+            <thead>
+              <tr>
+                <th class="text-left">खोपको विवरण</th>
+                ${summaryMonth === 'all' && hasPrevFyData ? '<th class="text-center">अघिल्लो मौज्दात</th>' : ''}
+                <th class="text-center">कुल प्राप्त (Doses)</th>
+                <th class="text-center">कुल खर्च (Doses)</th>
+                <th class="text-center">मौज्दात (Balance)</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${summaryVaccineRowsHtml}
+            </tbody>
+          </table>
+        ` : ''}
 
         <!-- Footer signatures -->
         <div class="grid grid-cols-2 gap-10 mt-16 text-center text-xs font-bold">
@@ -663,7 +862,62 @@ export const VaccineInventoryMonthly: React.FC<VaccineInventoryMonthlyProps> = (
   };
 
   return (
-    <div className="space-y-8 animate-in fade-in duration-300">
+    <div className="space-y-6 animate-in fade-in duration-300">
+      {/* Sub-Menu Tabs for Vaccine Inventory Area */}
+      {!showSettings && (
+        <div className="flex bg-slate-100 p-1.5 rounded-2xl shadow-inner flex-wrap gap-1.5 w-full sm:w-fit">
+          <button
+            type="button"
+            onClick={() => setInventorySubTab('monthly')}
+            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold font-nepali transition-all cursor-pointer ${
+              inventorySubTab === 'monthly'
+                ? 'bg-white text-indigo-700 shadow-sm'
+                : 'text-slate-600 hover:bg-slate-200/70'
+            }`}
+          >
+            <Layers size={16} /> मासिक खोप/सामग्री मौज्दात
+          </button>
+          <button
+            type="button"
+            onClick={() => setInventorySubTab('session_ledger')}
+            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold font-nepali transition-all cursor-pointer ${
+              inventorySubTab === 'session_ledger'
+                ? 'bg-white text-indigo-700 shadow-sm'
+                : 'text-slate-600 hover:bg-slate-200/70'
+            }`}
+          >
+            <ClipboardList size={16} /> सेसन अनुसार खोप रेकर्ड
+          </button>
+          <button
+            type="button"
+            onClick={() => setInventorySubTab('vial_opening')}
+            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold font-nepali transition-all cursor-pointer ${
+              inventorySubTab === 'vial_opening'
+                ? 'bg-white text-indigo-700 shadow-sm'
+                : 'text-slate-600 hover:bg-slate-200/70'
+            }`}
+          >
+            <FlaskConical size={16} /> भायल खोल्ने रेकर्ड (VVM)
+          </button>
+        </div>
+      )}
+
+      {inventorySubTab === 'session_ledger' && !showSettings ? (
+        <SessionVaccineLedger
+          currentFiscalYear={currentFiscalYear}
+          activeOrgName={activeOrgName}
+          generalSettings={generalSettings}
+          monthlyRecords={monthlyRecords}
+          onPrefillMonthlyExpenses={handlePrefillFromSessionLedger}
+        />
+      ) : inventorySubTab === 'vial_opening' && !showSettings ? (
+        <VialOpeningRecords
+          currentFiscalYear={currentFiscalYear}
+          activeOrgName={activeOrgName}
+          generalSettings={generalSettings}
+        />
+      ) : (
+        <>
       {/* Messages */}
       {successMsg && (
         <div className="bg-emerald-50 border-l-4 border-emerald-500 p-4 rounded-r-xl shadow-sm flex items-center gap-3 animate-bounce-subtle">
@@ -688,7 +942,8 @@ export const VaccineInventoryMonthly: React.FC<VaccineInventoryMonthlyProps> = (
               सारांश तालिका विवरण फिल्टर (Summary Ledger Filter)
             </h3>
             <p className="text-xs text-slate-500 font-nepali">
-              खोप प्राप्ति तथा उपयोग सारांश र खोपजन्य सामग्री मौज्दात सारांश तालिकालाई महिना अनुसार फिल्टर गर्नुहोस्
+              खोप प्राप्ति, खर्च तथा हालको मौज्दात (Balance) सारांश तालिकालाई महिना अनुसार फिल्टर गर्नुहोस्
+              {summaryMonth === 'all' && hasPrevFyData && ` • अघिल्लो आ.व. (${toNepaliDigits(prevFiscalYearClean?.replace('-', '/') || '')}) को अन्तिम मौज्दात Opening मा जोडिएको छ`}
             </p>
           </div>
           <div className="flex items-center gap-2 min-w-[220px]">
@@ -713,39 +968,54 @@ export const VaccineInventoryMonthly: React.FC<VaccineInventoryMonthlyProps> = (
       <div className="grid md:grid-cols-2 gap-6">
         {/* Cumulative Vaccine Balance Ledger */}
         <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
-          <div className="border-b pb-3 flex justify-between items-center">
+          <div className="border-b pb-3 flex justify-between items-center gap-2">
             <h3 className="font-bold text-slate-800 font-nepali flex items-center gap-2 text-base">
               <TrendingUp size={20} className="text-indigo-600" />
               खोप प्राप्ति तथा उपयोग सारांश (Vaccines Ledger)
             </h3>
-            <span className="text-[10px] bg-indigo-50 text-indigo-700 px-2 py-1 rounded font-black font-nepali">
+            <span className="text-[10px] bg-indigo-50 text-indigo-700 px-2 py-1 rounded font-black font-nepali shrink-0">
               {summaryMonth === 'all' ? 'सबै महिना' : summaryMonth}
             </span>
           </div>
-          <div className="overflow-x-auto max-h-[350px] overflow-y-auto pr-1">
+          <div className="overflow-x-auto max-h-[380px] overflow-y-auto pr-1">
             <table className="w-full text-xs text-left">
               <thead className="bg-slate-50 text-slate-600 font-bold sticky top-0 border-b">
                 <tr>
                   <th className="p-2">खोपको विवरण</th>
+                  {summaryMonth === 'all' && hasPrevFyData && (
+                    <th className="p-2 text-center" title="अघिल्लो आ.व. को अन्तिम मौज्दात">अघिल्लो मौज्दात</th>
+                  )}
                   <th className="p-2 text-center">कुल प्राप्त (Doses)</th>
                   <th className="p-2 text-center">दर्ता अनुसार (Doses)</th>
                   <th className="p-2 text-center">कुल खर्च (Doses)</th>
-                  <th className="p-2 text-center">बाँकी मौज्दात</th>
+                  <th className="p-2 text-center">हालको मौज्दात (Balance)</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {VACCINE_ITEMS.map(v => {
+                  const open = cumulativeStats.vaccinesOpen[v.name] || 0;
                   const rec = cumulativeStats.vaccinesRec[v.name] || 0;
                   const exp = cumulativeStats.vaccinesExp[v.name] || 0;
                   const util = utilizationStats[v.name] || 0;
-                  const bal = Math.max(0, rec - exp);
+                  const bal = cumulativeStats.vaccinesBal[v.name] ?? calculateBalance(open, rec, exp);
+                  const monthClosingTooltip = (cumulativeStats.monthWiseVaccines[v.name] || [])
+                    .filter(entry => entry.hasRecord || entry.opening !== 0)
+                    .map(entry => `${entry.month}: ${entry.opening} + ${entry.received} - ${entry.expended} = ${entry.closing}`)
+                    .join('\n');
+
                   return (
                     <tr key={v.id} className="hover:bg-indigo-50/20 transition-all">
                       <td className="p-2 font-bold text-slate-700 font-nepali">{v.label}</td>
+                      {summaryMonth === 'all' && hasPrevFyData && (
+                        <td className="p-2 text-center font-mono font-bold text-slate-600">{toNepaliDigits(open)}</td>
+                      )}
                       <td className="p-2 text-center font-mono font-bold text-emerald-600">{toNepaliDigits(rec)}</td>
                       <td className="p-2 text-center font-mono font-bold text-indigo-500">{toNepaliDigits(util)}</td>
                       <td className="p-2 text-center font-mono font-bold text-rose-500">{toNepaliDigits(exp)}</td>
-                      <td className={`p-2 text-center font-mono font-black ${bal > 0 ? 'text-blue-600' : 'text-slate-400'}`}>
+                      <td
+                        title={monthClosingTooltip ? `महिना अनुसार अन्तिम मौज्दात (Opening + Received - Expended):\n${monthClosingTooltip}` : `मौज्दात: ${open} + ${rec} - ${exp} = ${bal}`}
+                        className={`p-2 text-center font-mono font-black cursor-help ${bal <= 0 ? 'text-rose-600' : 'text-blue-600'}`}
+                      >
                         {toNepaliDigits(bal)}
                       </td>
                     </tr>
@@ -753,41 +1023,110 @@ export const VaccineInventoryMonthly: React.FC<VaccineInventoryMonthlyProps> = (
                 })}
               </tbody>
             </table>
+          </div>
+
+          {/* Month-wise Closing Balance Row/Drawer */}
+          <div className="border-t border-slate-100 pt-2">
+            <button
+              type="button"
+              onClick={() => setShowVaccineMonthBreakdown(prev => !prev)}
+              className="w-full flex items-center justify-between text-[11px] font-bold text-indigo-700 hover:text-indigo-900 bg-indigo-50/60 px-3 py-1.5 rounded-lg font-nepali cursor-pointer"
+            >
+              <span>महिना अनुसार अन्तिम मौज्दात विवरण (Opening + प्राप्त - खर्च)</span>
+              {showVaccineMonthBreakdown ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+            </button>
+            {showVaccineMonthBreakdown && (
+              <div className="mt-2 p-2.5 bg-slate-50 rounded-xl border border-slate-200 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-slate-600 font-nepali">खोप छान्नुहोस्:</span>
+                  <select
+                    value={breakdownVaccineKey}
+                    onChange={(e) => setBreakdownVaccineKey(e.target.value)}
+                    className="px-2 py-1 rounded-lg border border-slate-200 text-[11px] font-bold bg-white"
+                  >
+                    {VACCINE_ITEMS.map(v => (
+                      <option key={v.id} value={v.name}>{v.label}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="overflow-x-auto max-h-44 overflow-y-auto">
+                  <table className="w-full text-[11px] text-center">
+                    <thead className="bg-white text-slate-500 font-bold border-b">
+                      <tr>
+                        <th className="p-1.5 text-left">महिना</th>
+                        <th className="p-1.5">Opening</th>
+                        <th className="p-1.5">प्राप्त</th>
+                        <th className="p-1.5">खर्च</th>
+                        <th className="p-1.5">Closing</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {(cumulativeStats.monthWiseVaccines[breakdownVaccineKey] || []).map(entry => (
+                        <tr key={entry.month} className={entry.hasRecord ? 'bg-white' : 'opacity-60'}>
+                          <td className="p-1 text-left font-bold font-nepali text-slate-700">{entry.month}</td>
+                          <td className="p-1 font-mono">{toNepaliDigits(entry.opening)}</td>
+                          <td className="p-1 font-mono text-emerald-700">{toNepaliDigits(entry.received)}</td>
+                          <td className="p-1 font-mono text-rose-600">{toNepaliDigits(entry.expended)}</td>
+                          <td className={`p-1 font-mono font-black ${entry.closing <= 0 ? 'text-rose-600' : 'text-blue-600'}`}>
+                            {toNepaliDigits(entry.closing)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
         {/* Supplies Balance Ledger */}
         <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
-          <div className="border-b pb-3 flex justify-between items-center">
+          <div className="border-b pb-3 flex justify-between items-center gap-2">
             <h3 className="font-bold text-slate-800 font-nepali flex items-center gap-2 text-base">
               <Package size={20} className="text-indigo-600" />
               खोपजन्य सामग्री मौज्दात सारांश (Supplies Summary)
             </h3>
-            <span className="text-[10px] bg-emerald-50 text-emerald-700 px-2 py-1 rounded font-black font-nepali">
+            <span className="text-[10px] bg-emerald-50 text-emerald-700 px-2 py-1 rounded font-black font-nepali shrink-0">
               {summaryMonth === 'all' ? 'सबै महिना' : summaryMonth}
             </span>
           </div>
-          <div className="overflow-x-auto max-h-[350px] overflow-y-auto pr-1">
+          <div className="overflow-x-auto max-h-[380px] overflow-y-auto pr-1">
             <table className="w-full text-xs text-left">
               <thead className="bg-slate-50 text-slate-600 font-bold sticky top-0 border-b">
                 <tr>
                   <th className="p-2">सामग्री विवरण (Supplies)</th>
+                  {summaryMonth === 'all' && hasPrevFyData && (
+                    <th className="p-2 text-center" title="अघिल्लो आ.व. को अन्तिम मौज्दात">अघिल्लो मौज्दात</th>
+                  )}
                   <th className="p-2 text-center">कुल प्राप्त</th>
                   <th className="p-2 text-center">कुल खर्च</th>
-                  <th className="p-2 text-center">बाँकी मौज्दात</th>
+                  <th className="p-2 text-center">हालको मौज्दात (Balance)</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {SUPPLY_ITEMS.map(s => {
+                  const open = cumulativeStats.suppliesOpen[s.name] || 0;
                   const rec = cumulativeStats.suppliesRec[s.name] || 0;
                   const exp = cumulativeStats.suppliesExp[s.name] || 0;
-                  const bal = Math.max(0, rec - exp);
+                  const bal = cumulativeStats.suppliesBal[s.name] ?? calculateBalance(open, rec, exp);
+                  const monthClosingTooltip = (cumulativeStats.monthWiseSupplies[s.name] || [])
+                    .filter(entry => entry.hasRecord || entry.opening !== 0)
+                    .map(entry => `${entry.month}: ${entry.opening} + ${entry.received} - ${entry.expended} = ${entry.closing}`)
+                    .join('\n');
+
                   return (
                     <tr key={s.id} className="hover:bg-indigo-50/20 transition-all">
                       <td className="p-2 font-bold text-slate-700 font-nepali">{s.label}</td>
+                      {summaryMonth === 'all' && hasPrevFyData && (
+                        <td className="p-2 text-center font-mono font-bold text-slate-600">{toNepaliDigits(open)}</td>
+                      )}
                       <td className="p-2 text-center font-mono font-bold text-emerald-700">{toNepaliDigits(rec)}</td>
                       <td className="p-2 text-center font-mono font-bold text-rose-600">{toNepaliDigits(exp)}</td>
-                      <td className={`p-2 text-center font-mono font-black ${bal > 0 ? 'text-blue-600' : 'text-slate-400'}`}>
+                      <td
+                        title={monthClosingTooltip ? `महिना अनुसार अन्तिम मौज्दात (Opening + Received - Expended):\n${monthClosingTooltip}` : `मौज्दात: ${open} + ${rec} - ${exp} = ${bal}`}
+                        className={`p-2 text-center font-mono font-black cursor-help ${bal <= 0 ? 'text-rose-600' : 'text-blue-600'}`}
+                      >
                         {toNepaliDigits(bal)}
                       </td>
                     </tr>
@@ -796,6 +1135,61 @@ export const VaccineInventoryMonthly: React.FC<VaccineInventoryMonthlyProps> = (
               </tbody>
             </table>
           </div>
+
+          {/* Month-wise Closing Balance Row/Drawer for Supplies */}
+          <div className="border-t border-slate-100 pt-2">
+            <button
+              type="button"
+              onClick={() => setShowSupplyMonthBreakdown(prev => !prev)}
+              className="w-full flex items-center justify-between text-[11px] font-bold text-emerald-700 hover:text-emerald-900 bg-emerald-50/60 px-3 py-1.5 rounded-lg font-nepali cursor-pointer"
+            >
+              <span>महिना अनुसार सामग्री अन्तिम मौज्दात (Opening + प्राप्त - खर्च)</span>
+              {showSupplyMonthBreakdown ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+            </button>
+            {showSupplyMonthBreakdown && (
+              <div className="mt-2 p-2.5 bg-slate-50 rounded-xl border border-slate-200 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-slate-600 font-nepali">सामग्री छान्नुहोस्:</span>
+                  <select
+                    value={breakdownSupplyKey}
+                    onChange={(e) => setBreakdownSupplyKey(e.target.value)}
+                    className="px-2 py-1 rounded-lg border border-slate-200 text-[11px] font-bold bg-white"
+                  >
+                    {SUPPLY_ITEMS.map(s => (
+                      <option key={s.id} value={s.name}>{s.label}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="overflow-x-auto max-h-44 overflow-y-auto">
+                  <table className="w-full text-[11px] text-center">
+                    <thead className="bg-white text-slate-500 font-bold border-b">
+                      <tr>
+                        <th className="p-1.5 text-left">महिना</th>
+                        <th className="p-1.5">Opening</th>
+                        <th className="p-1.5">प्राप्त</th>
+                        <th className="p-1.5">खर्च</th>
+                        <th className="p-1.5">Closing</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {(cumulativeStats.monthWiseSupplies[breakdownSupplyKey] || []).map(entry => (
+                        <tr key={entry.month} className={entry.hasRecord ? 'bg-white' : 'opacity-60'}>
+                          <td className="p-1 text-left font-bold font-nepali text-slate-700">{entry.month}</td>
+                          <td className="p-1 font-mono">{toNepaliDigits(entry.opening)}</td>
+                          <td className="p-1 font-mono text-emerald-700">{toNepaliDigits(entry.received)}</td>
+                          <td className="p-1 font-mono text-rose-600">{toNepaliDigits(entry.expended)}</td>
+                          <td className={`p-1 font-mono font-black ${entry.closing <= 0 ? 'text-rose-600' : 'text-blue-600'}`}>
+                            {toNepaliDigits(entry.closing)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
+
           <div className="p-3 bg-amber-50 rounded-xl border border-amber-100 flex items-start gap-2 text-[11px] text-amber-800 font-nepali">
             <Info size={16} className="shrink-0 text-amber-600 mt-0.5" />
             <span>खोप सेवालाई पारदर्शी बनाउन प्राप्त भएको परिमाण सँगै प्रत्येक महिनाको खर्च भएको (Consumed) विवरण पनि संगै रेकर्ड गर्नुहोस्।</span>
@@ -1099,11 +1493,12 @@ export const VaccineInventoryMonthly: React.FC<VaccineInventoryMonthlyProps> = (
                            const vRec = monthRecord.vaccines?.[v.name] || 0;
                            const vExp = monthRecord.vaccineExpenses?.[v.name] || 0;
                            if (vRec === 0 && vExp === 0) return null;
+                           const vBal = vRec - vExp;
                            return (
-                             <div key={v.id} className="bg-white p-2 rounded-lg border border-slate-100 flex justify-between items-center">
+                             <div key={v.id} className="bg-white p-2 rounded-lg border border-slate-100 flex justify-between items-center gap-2">
                                 <span className="font-bold text-slate-600">{v.label}:</span>
-                                <span className="font-bold text-slate-700">
-                                  प्राप्त: <span className="text-indigo-600 font-mono">{toNepaliDigits(vRec)}</span> | खर्च: <span className="text-rose-500 font-mono">{toNepaliDigits(vExp)}</span>
+                                <span className="font-bold text-slate-700 text-right">
+                                  प्राप्त: <span className="text-indigo-600 font-mono">{toNepaliDigits(vRec)}</span> | खर्च: <span className="text-rose-500 font-mono">{toNepaliDigits(vExp)}</span> | मौज्दात: <span className={`font-mono font-black ${vBal <= 0 ? 'text-rose-600' : 'text-blue-600'}`}>{toNepaliDigits(vBal)}</span>
                                 </span>
                              </div>
                            );
@@ -1113,11 +1508,12 @@ export const VaccineInventoryMonthly: React.FC<VaccineInventoryMonthlyProps> = (
                            const sRec = monthRecord.supplies?.[s.name] || 0;
                            const sExp = monthRecord.supplyExpenses?.[s.name] || 0;
                            if (sRec === 0 && sExp === 0) return null;
+                           const sBal = sRec - sExp;
                            return (
-                             <div key={s.id} className="bg-white p-2 rounded-lg border border-slate-100 flex justify-between items-center">
+                             <div key={s.id} className="bg-white p-2 rounded-lg border border-slate-100 flex justify-between items-center gap-2">
                                 <span className="font-bold text-slate-600">{s.label}:</span>
-                                <span className="font-bold text-slate-700">
-                                  प्राप्त: <span className="text-emerald-600 font-mono">{toNepaliDigits(sRec)}</span> | खर्च: <span className="text-rose-500 font-mono">{toNepaliDigits(sExp)}</span>
+                                <span className="font-bold text-slate-700 text-right">
+                                  प्राप्त: <span className="text-emerald-600 font-mono">{toNepaliDigits(sRec)}</span> | खर्च: <span className="text-rose-500 font-mono">{toNepaliDigits(sExp)}</span> | मौज्दात: <span className={`font-mono font-black ${sBal <= 0 ? 'text-rose-600' : 'text-blue-600'}`}>{toNepaliDigits(sBal)}</span>
                                 </span>
                              </div>
                            );
@@ -1138,6 +1534,8 @@ export const VaccineInventoryMonthly: React.FC<VaccineInventoryMonthlyProps> = (
                   label = SUPPLY_ITEMS.find(item => item.name === name)?.label || name;
                   type = 'sup';
                 }
+
+                const singleItemBal = receivedVal - expendedVal;
 
                 // If filtering by a single item, show details for this item in this month
                 return (
@@ -1166,7 +1564,7 @@ export const VaccineInventoryMonthly: React.FC<VaccineInventoryMonthlyProps> = (
                       {label}
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-500 font-nepali">
+                    <div className="grid grid-cols-3 gap-2 text-[11px] text-slate-500 font-nepali">
                       <div className="bg-white p-2 rounded-lg text-center border border-slate-100">
                         <p className="text-[9px] text-slate-400 font-bold uppercase">प्राप्त (Received)</p>
                         <p className="font-black text-indigo-600 font-mono text-sm mt-0.5">
@@ -1179,6 +1577,12 @@ export const VaccineInventoryMonthly: React.FC<VaccineInventoryMonthlyProps> = (
                           {toNepaliDigits(expendedVal)} {type === 'vax' ? 'Doses' : 'थान'}
                         </p>
                       </div>
+                      <div className="bg-white p-2 rounded-lg text-center border border-slate-100">
+                        <p className="text-[9px] text-slate-400 font-bold uppercase">मौज्दात (Balance)</p>
+                        <p className={`font-black font-mono text-sm mt-0.5 ${singleItemBal <= 0 ? 'text-rose-600' : 'text-blue-600'}`}>
+                          {toNepaliDigits(singleItemBal)} {type === 'vax' ? 'Doses' : 'थान'}
+                        </p>
+                      </div>
                     </div>
                   </div>
                 );
@@ -1188,6 +1592,8 @@ export const VaccineInventoryMonthly: React.FC<VaccineInventoryMonthlyProps> = (
         </div>
 
       </div>
+      )}
+        </>
       )}
     </div>
   );

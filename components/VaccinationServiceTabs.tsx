@@ -140,7 +140,7 @@ export const VaccinationServiceTabs: React.FC<VaccinationServiceTabsProps> = ({
                 activeTab === 'inventory' ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-500 hover:bg-slate-200'
               }`}
             >
-              <Layers size={18} /> मासिक खोप/सामग्री प्राप्ति
+              <Layers size={18} /> खोप मौज्दात (मासिक / सेसन / VVM)
             </button>
           </div>
           
