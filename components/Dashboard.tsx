@@ -99,6 +99,7 @@ import { ColdChainLog } from './ColdChainLog';
 import { ColdChainEquipmentManager } from './ColdChainEquipment';
 import { StoreTemperatureLog } from './StoreTemperatureLog';
 import { TalabiBharpai } from './TalabiBharpai';
+import { DropoutChildrenModal, DropoutModalType } from './DropoutChildrenModal';
 import { ALL_MENU_ITEMS, MenuItem } from '../src/constants/menuItems';
 // @ts-ignore
 import NepaliDate from 'nepali-date-converter';
@@ -490,7 +491,8 @@ export const Dashboard: React.FC<ExtendedDashboardProps> = (props) => {
   const [pendingPoDakhila, setPendingPoDakhila] = useState<PurchaseOrderEntry | null>(null);
   const [showExpiryModal, setShowExpiryModal] = useState(false);
   const [expiryModalType, setExpiryModalType] = useState<'expired' | 'near-expiry'>('expired');
-  const [showExpiryPrintOptionsModal, setShowExpiryPrintOptionsModal] = useState(false); 
+  const [showExpiryPrintOptionsModal, setShowExpiryPrintOptionsModal] = useState(false);
+  const [activeDropoutModal, setActiveDropoutModal] = useState<DropoutModalType | null>(null);
   const [initialDakhilaReportId, setInitialDakhilaReportId] = useState<string | null>(null);
   const [isDartaFormOpen, setIsDartaFormOpen] = useState(false);
   const [selectedReceivedLetterForDarta, setSelectedReceivedLetterForDarta] = useState<ReceivedLetter | null>(null);
@@ -1331,9 +1333,24 @@ export const Dashboard: React.FC<ExtendedDashboardProps> = (props) => {
                   </span>
                 </div>
 
-                <p className="text-[11px] font-bold text-slate-500 font-nepali truncate">
-                  DPT1: {dropoutStats.dpt1Given} → MR2: {dropoutStats.mr2Given} <span className="text-slate-400 font-normal">(छाडेको: {dropoutStats.dropoutCount})</span>
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] font-bold text-slate-500 font-nepali">
+                  <span>DPT1: {dropoutStats.dpt1Given} → MR2: {dropoutStats.mr2Given}</span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setActiveDropoutModal('dpt1_mr2');
+                    }}
+                    title="DPT1 पाएका तर MR2 छाडेका/बाँकी बच्चाहरूको सूची हेर्न क्लिक गर्नुहोस्"
+                    className={`px-2 py-0.5 rounded-md font-bold transition-colors border cursor-pointer ${
+                      dropoutStats.dropoutCount > 0
+                        ? 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100 hover:border-rose-300'
+                        : 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200'
+                    }`}
+                  >
+                    छाडेको: {dropoutStats.dropoutCount}
+                  </button>
+                </div>
               </div>
 
               {/* DPT1 vs DPT3 Dropout Rate Card */}
@@ -1398,9 +1415,24 @@ export const Dashboard: React.FC<ExtendedDashboardProps> = (props) => {
                   </span>
                 </div>
 
-                <p className="text-[11px] font-bold text-slate-500 font-nepali truncate">
-                  DPT1: {dropoutStats.dpt1Given} → DPT3: {dropoutStats.dpt3Given} <span className="text-slate-400 font-normal">(छाडेको: {dropoutStats.dptDropoutCount})</span>
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] font-bold text-slate-500 font-nepali">
+                  <span>DPT1: {dropoutStats.dpt1Given} → DPT3: {dropoutStats.dpt3Given}</span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setActiveDropoutModal('dpt1_dpt3');
+                    }}
+                    title="DPT1 पाएका तर DPT3 छाडेका/बाँकी बच्चाहरूको सूची हेर्न क्लिक गर्नुहोस्"
+                    className={`px-2 py-0.5 rounded-md font-bold transition-colors border cursor-pointer ${
+                      dropoutStats.dptDropoutCount > 0
+                        ? 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100 hover:border-rose-300'
+                        : 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200'
+                    }`}
+                  >
+                    छाडेको: {dropoutStats.dptDropoutCount}
+                  </button>
+                </div>
               </div>
 
               {/* MR1 vs MR2 Dropout Rate Card */}
@@ -1465,9 +1497,24 @@ export const Dashboard: React.FC<ExtendedDashboardProps> = (props) => {
                   </span>
                 </div>
 
-                <p className="text-[11px] font-bold text-slate-500 font-nepali truncate">
-                  MR1: {dropoutStats.mr1Given} → MR2: {dropoutStats.mr2Given} <span className="text-slate-400 font-normal">(छाडेको: {dropoutStats.mrDropoutCount})</span>
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] font-bold text-slate-500 font-nepali">
+                  <span>MR1: {dropoutStats.mr1Given} → MR2: {dropoutStats.mr2Given}</span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setActiveDropoutModal('mr1_mr2');
+                    }}
+                    title="MR1 पाएका तर MR2 छाडेका/बाँकी बच्चाहरूको सूची हेर्न क्लिक गर्नुहोस्"
+                    className={`px-2 py-0.5 rounded-md font-bold transition-colors border cursor-pointer ${
+                      dropoutStats.mrDropoutCount > 0
+                        ? 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100 hover:border-rose-300'
+                        : 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200'
+                    }`}
+                  >
+                    छाडेको: {dropoutStats.mrDropoutCount}
+                  </button>
+                </div>
               </div>
 
               <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm group hover:border-blue-300 transition-all cursor-pointer" onClick={() => setActiveItem('jinshi_maujdat')}><div className="flex items-center justify-between mb-6"><div><p className="text-[10px] font-bold text-slate-400 uppercase mb-0.5">Inventory</p><h3 className="text-sm font-bold text-slate-700 font-nepali">जिन्सी मौज्दात</h3></div><div className="bg-blue-100 p-2.5 rounded-xl text-blue-600"><Warehouse size={20} /></div></div><div className="flex items-baseline gap-2"><span className="text-5xl font-black text-blue-600">{inventoryTotalCount}</span><span className="text-[10px] text-slate-400 font-bold uppercase">Items</span></div></div>
@@ -3426,6 +3473,17 @@ ${receivedLetter.letterContent || 'विषयसम्बन्धमा ज�
           onPrint={(orientation) => handlePrint(expiryModalType === 'expired' ? 'expired-items-print' : 'near-expiry-items-print', orientation)} 
         />
       )}
+
+      <DropoutChildrenModal
+        isOpen={activeDropoutModal !== null}
+        dropoutType={activeDropoutModal}
+        onClose={() => setActiveDropoutModal(null)}
+        records={bachhaImmunizationRecords}
+        currentFiscalYear={currentFiscalYear}
+        generalSettings={generalSettings}
+        stats={dropoutStats}
+        onOpenTracking={() => setActiveItem('immunization_tracking')}
+      />
     </div>
   );
 };
