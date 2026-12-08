@@ -62,6 +62,7 @@ interface DropoutChildRow {
   secondDoseName: string;
   secondScheduledBs: string;
   normalizedScheduledBs: string;
+  twoMonthCutoffBs?: string;
   status: DropoutItemStatus;
   overdueDays: number;
   elsewhereDateBs?: string;
@@ -195,6 +196,48 @@ const calcDaysDiffBs = (earlierBs: string, laterBs: string): number => {
   }
 };
 
+const addMonthsToBsDate = (
+  dateBs?: string | null,
+  monthsToAdd: number = 2,
+  fallbackAd?: string | null
+): string => {
+  let norm = normalizeBsDate(dateBs);
+  if (!norm && fallbackAd) {
+    try {
+      const ad = new Date(fallbackAd);
+      if (!Number.isNaN(ad.getTime())) {
+        norm = normalizeBsDate(new NepaliDate(ad).format('YYYY-MM-DD'));
+      }
+    } catch {
+      // ignore invalid AD date
+    }
+  }
+  if (!norm) return '';
+  const [y, m, d] = norm.split('-').map(Number);
+  if (!y || !m || !d) return '';
+  const totalMonths = m + monthsToAdd;
+  const addedYears = Math.floor((totalMonths - 1) / 12);
+  const newYear = y + addedYears;
+  const newMonth = ((totalMonths - 1) % 12) + 1;
+
+  // Keep within the target BS month even if the source day (e.g. 31/32) exceeds target month days
+  for (let tryDay = d; tryDay >= 28; tryDay--) {
+    try {
+      const nd = new NepaliDate(newYear, newMonth - 1, tryDay);
+      if (nd.getYear() === newYear && nd.getMonth() === newMonth - 1) {
+        return normalizeBsDate(nd.format('YYYY-MM-DD'));
+      }
+    } catch {
+      // retry with smaller day
+    }
+  }
+  try {
+    return normalizeBsDate(new NepaliDate(newYear, newMonth - 1, Math.min(d, 28)).format('YYYY-MM-DD'));
+  } catch {
+    return '';
+  }
+};
+
 export const DropoutChildrenModal: React.FC<DropoutChildrenModalProps> = ({
   isOpen,
   dropoutType,
@@ -260,7 +303,7 @@ export const DropoutChildrenModal: React.FC<DropoutChildrenModalProps> = ({
       case 'dpt1_dpt3':
         return {
           title: 'DPT1 vs DPT3 खोप छुटेका / बाँकी बालबालिका',
-          subtitle: 'यस संस्थामा DPT1 लगाएका तर DPT3 (१४ हप्ता) खोप नलगाएका बालबालिकाको विवरण',
+          subtitle: 'यस संस्थामा DPT1 लगाएका तर DPT3 (१४ हप्ता) खोप नलगाएका बालबालिका (DPT1 पाएको २ महिना पछि मात्र म्याद नाघेको मानिने)',
           firstLabel: 'DPT1',
           secondLabel: 'DPT3',
           firstGivenCount: stats.dpt1Given,
@@ -388,16 +431,33 @@ export const DropoutChildrenModal: React.FC<DropoutChildrenModalProps> = ({
       }
 
       const normScheduled = normalizeBsDate(effectiveScheduledBs);
+      const twoMonthCutoffBs =
+        dropoutType === 'dpt1_dpt3'
+          ? addMonthsToBsDate(firstDose.givenDateBs || firstDose.scheduledDateBs, 2, firstDose.givenDateAd)
+          : '';
+
+      // For DPT1 vs DPT3, child is overdue ONLY after 2 months from receiving DPT1
+      // (and after any later scheduled date if DPT2 was delayed).
+      const effectiveOverdueCheckBs =
+        dropoutType === 'dpt1_dpt3' && twoMonthCutoffBs
+          ? (!normScheduled || twoMonthCutoffBs > normScheduled ? twoMonthCutoffBs : normScheduled)
+          : normScheduled;
+
+      const displayScheduledBs =
+        normScheduled && (!twoMonthCutoffBs || normScheduled >= twoMonthCutoffBs)
+          ? normScheduled
+          : twoMonthCutoffBs || normScheduled || effectiveScheduledBs || '-';
+
       let status: DropoutItemStatus = 'upcoming';
       let overdueDays = 0;
 
       if (secondElsewhereVax) {
         status = 'elsewhere';
-      } else if (normScheduled && todayBs) {
-        // Date comparison takes precedence: a today/future scheduled date is never overdue
-        if (normScheduled < todayBs) {
+      } else if (effectiveOverdueCheckBs && todayBs) {
+        // Date comparison takes precedence: a today/future cutoff date is never overdue
+        if (effectiveOverdueCheckBs < todayBs) {
           status = 'overdue';
-          overdueDays = Math.max(1, calcDaysDiffBs(normScheduled, todayBs));
+          overdueDays = Math.max(1, calcDaysDiffBs(effectiveOverdueCheckBs, todayBs));
         } else {
           status = 'upcoming';
           overdueDays = 0;
@@ -412,8 +472,9 @@ export const DropoutChildrenModal: React.FC<DropoutChildrenModalProps> = ({
         firstDoseName: firstDose.name,
         firstDoseDateBs: firstDose.givenDateBs || firstDose.scheduledDateBs || '-',
         secondDoseName: secondVax?.name || config.secondTemplateName,
-        secondScheduledBs: normScheduled || effectiveScheduledBs || '-',
-        normalizedScheduledBs: normScheduled,
+        secondScheduledBs: displayScheduledBs,
+        normalizedScheduledBs: effectiveOverdueCheckBs || normScheduled,
+        twoMonthCutoffBs: twoMonthCutoffBs || undefined,
         status,
         overdueDays,
         elsewhereDateBs: secondElsewhereVax?.givenDateBs || undefined
@@ -964,6 +1025,11 @@ export const DropoutChildrenModal: React.FC<DropoutChildrenModalProps> = ({
                           <div className="text-xs font-bold text-slate-700">
                             तालिका: {row.secondScheduledBs ? toNepaliDigits(row.secondScheduledBs) : '-'}
                           </div>
+                          {row.twoMonthCutoffBs && (
+                            <div className="text-[10px] text-slate-500 mt-0.5">
+                              DPT1 + २ महिना: {toNepaliDigits(row.twoMonthCutoffBs)}
+                            </div>
+                          )}
                           <div className="mt-1">
                             {row.status === 'overdue' ? (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 text-rose-700 border border-rose-200">
