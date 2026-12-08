@@ -184,6 +184,8 @@ export interface ChildImmunizationRecord {
   vaccines: ChildImmunizationVaccine[];
   remarks?: string;
   vaccinationCenter?: string; // Added for center tracking
+  dropoutReason?: string;
+  dropoutReasons?: Record<string, string>;
   createdBy?: string;
 }
 

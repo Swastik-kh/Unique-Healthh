@@ -3483,6 +3483,7 @@ ${receivedLetter.letterContent || 'विषयसम्बन्धमा ज�
         generalSettings={generalSettings}
         stats={dropoutStats}
         onOpenTracking={() => setActiveItem('immunization_tracking')}
+        onUpdateRecord={onUpdateBachhaImmunizationRecord}
       />
     </div>
   );

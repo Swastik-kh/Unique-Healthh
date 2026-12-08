@@ -11,7 +11,10 @@ import {
   Clock,
   CheckCircle2,
   TrendingDown,
-  ArrowRight
+  ArrowRight,
+  Edit3,
+  Save,
+  MessageSquareText
 } from 'lucide-react';
 import { utils, writeFile } from 'xlsx';
 import {
@@ -47,6 +50,7 @@ interface DropoutChildrenModalProps {
     mrDropoutCount: number;
   };
   onOpenTracking?: () => void;
+  onUpdateRecord?: (record: ChildImmunizationRecord) => Promise<void> | boolean | void;
 }
 
 type DropoutItemStatus = 'overdue' | 'upcoming' | 'elsewhere';
@@ -63,6 +67,17 @@ interface DropoutChildRow {
   elsewhereDateBs?: string;
 }
 
+const DROPOUT_REASON_PRESETS = [
+  'बसाइँ सरेको / अन्यत्र गएको',
+  'अन्य स्वास्थ्य संस्थामा खोप लगाएको',
+  'अभिभावक सम्पर्कमा नआएको / फोन नलागेको',
+  'अभिभावकको अनिच्छा / अस्वीकार',
+  'बच्चा बिरामी भएको',
+  'खोप उपलब्ध नभएको / सेसन छुटेको',
+  'समय नपुगेको / आगामी तालिका बाँकी',
+  'मृत्यु भएको'
+];
+
 const toAsciiDigits = (input?: string | null): string => {
   if (!input) return '';
   return String(input)
@@ -72,13 +87,20 @@ const toAsciiDigits = (input?: string | null): string => {
 
 const normalizeBsDate = (dateBs?: string | null): string => {
   if (!dateBs) return '';
-  const ascii = toAsciiDigits(dateBs);
-  const parts = ascii.split(/[-/.]/);
+  const ascii = toAsciiDigits(dateBs).split('T')[0].trim();
+  const parts = ascii.split(/[-/.]/).map(p => p.trim()).filter(Boolean);
   if (parts.length !== 3) return '';
-  const y = parseInt(parts[0], 10);
-  const m = parseInt(parts[1], 10);
-  const d = parseInt(parts[2], 10);
+  let y = parseInt(parts[0], 10);
+  let m = parseInt(parts[1], 10);
+  let d = parseInt(parts[2], 10);
   if (Number.isNaN(y) || Number.isNaN(m) || Number.isNaN(d)) return '';
+  // Handle DD-MM-YYYY / DD/MM/YYYY format (e.g., 25-09-2083)
+  if (parts[0].length <= 2 && parts[2].length === 4) {
+    const swap = y;
+    y = d;
+    d = swap;
+  }
+  if (y < 1900 || y > 2200 || m < 1 || m > 12 || d < 1 || d > 32) return '';
   return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 };
 
@@ -160,11 +182,14 @@ const isMr2 = (v: ChildImmunizationVaccine): boolean => {
 
 const calcDaysDiffBs = (earlierBs: string, laterBs: string): number => {
   try {
-    if (!earlierBs || !laterBs) return 0;
-    const d1 = new NepaliDate(earlierBs).toJsDate();
-    const d2 = new NepaliDate(laterBs).toJsDate();
-    const diffMs = d2.getTime() - d1.getTime();
-    return Math.max(0, Math.floor(diffMs / (1000 * 60 * 60 * 24)));
+    const eNorm = normalizeBsDate(earlierBs);
+    const lNorm = normalizeBsDate(laterBs);
+    if (!eNorm || !lNorm) return 0;
+    const d1 = new NepaliDate(eNorm).toJsDate();
+    const d2 = new NepaliDate(lNorm).toJsDate();
+    const utc1 = Date.UTC(d1.getFullYear(), d1.getMonth(), d1.getDate());
+    const utc2 = Date.UTC(d2.getFullYear(), d2.getMonth(), d2.getDate());
+    return Math.max(0, Math.round((utc2 - utc1) / (1000 * 60 * 60 * 24)));
   } catch {
     return 0;
   }
@@ -178,36 +203,57 @@ export const DropoutChildrenModal: React.FC<DropoutChildrenModalProps> = ({
   currentFiscalYear,
   generalSettings,
   stats,
-  onOpenTracking
+  onOpenTracking,
+  onUpdateRecord
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'pending_all' | 'overdue' | 'upcoming' | 'elsewhere'>('pending_all');
+  const [includeOtherAddress, setIncludeOtherAddress] = useState<boolean>(true);
+  const [addressFilter, setAddressFilter] = useState<'all' | 'local' | 'other'>('all');
   const [centerFilter, setCenterFilter] = useState<string>('all');
+
+  // Inline reason editing states
+  const [editingChildId, setEditingChildId] = useState<string | null>(null);
+  const [reasonDraft, setReasonDraft] = useState<string>('');
+  const [savingChildId, setSavingChildId] = useState<string | null>(null);
+  const [savedFeedbackId, setSavedFeedbackId] = useState<string | null>(null);
 
   useEffect(() => {
     if (isOpen) {
       setSearchTerm('');
       setStatusFilter('pending_all');
+      setIncludeOtherAddress(true);
+      setAddressFilter('all');
       setCenterFilter('all');
+      setEditingChildId(null);
+      setReasonDraft('');
+      setSavingChildId(null);
+      setSavedFeedbackId(null);
     }
   }, [isOpen, dropoutType]);
 
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        if (editingChildId) {
+          setEditingChildId(null);
+        } else {
+          onClose();
+        }
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, editingChildId]);
 
   const todayBs = useMemo(() => {
     try {
-      return new NepaliDate().format('YYYY-MM-DD');
+      return normalizeBsDate(new NepaliDate().format('YYYY-MM-DD'));
     } catch {
       return '';
     }
-  }, []);
+  }, [isOpen]);
 
   const config = useMemo(() => {
     switch (dropoutType) {
@@ -260,6 +306,13 @@ export const DropoutChildrenModal: React.FC<DropoutChildrenModalProps> = ({
     }
   }, [dropoutType, stats]);
 
+  const getSavedReason = (rec: ChildImmunizationRecord): string => {
+    if (dropoutType && rec.dropoutReasons && Object.prototype.hasOwnProperty.call(rec.dropoutReasons, dropoutType)) {
+      return rec.dropoutReasons[dropoutType] || '';
+    }
+    return rec.dropoutReason || '';
+  };
+
   const allDropoutRows = useMemo<DropoutChildRow[]>(() => {
     if (!isOpen || !dropoutType) return [];
     const targetFyNorm = normalizeFy(currentFiscalYear);
@@ -299,14 +352,30 @@ export const DropoutChildrenModal: React.FC<DropoutChildrenModalProps> = ({
       const secondVax = vaccines.find(v => config.isSecond(v));
 
       let effectiveScheduledBs = secondVax?.scheduledDateBs || '';
+      if (!effectiveScheduledBs && secondVax?.scheduledDateAd) {
+        try {
+          const adDate = new Date(secondVax.scheduledDateAd);
+          if (!Number.isNaN(adDate.getTime())) {
+            effectiveScheduledBs = new NepaliDate(adDate).format('YYYY-MM-DD');
+          }
+        } catch {
+          // ignore invalid AD date
+        }
+      }
+
       if (secondTemplateItem && (record.dobAd || record.dobBs)) {
         try {
+          const normDobBs = normalizeBsDate(record.dobBs) || record.dobBs;
+          const normVaccines = vaccines.map(v => ({
+            ...v,
+            givenDateBs: normalizeBsDate(v.givenDateBs) || v.givenDateBs
+          }));
           const { bs } = calculateImmunizationDate(
             record.dobAd,
             secondTemplateItem.relativeDays,
             secondTemplateItem.base,
-            vaccines,
-            record.dobBs,
+            normVaccines,
+            normDobBs,
             (secondTemplateItem as any).relativeMonths,
             (secondTemplateItem as any).relativeYears
           );
@@ -324,12 +393,18 @@ export const DropoutChildrenModal: React.FC<DropoutChildrenModalProps> = ({
 
       if (secondElsewhereVax) {
         status = 'elsewhere';
-      } else if (
-        secondVax?.status === 'Missed' ||
-        (normScheduled && todayBs && normScheduled < todayBs)
-      ) {
+      } else if (normScheduled && todayBs) {
+        // Date comparison takes precedence: a today/future scheduled date is never overdue
+        if (normScheduled < todayBs) {
+          status = 'overdue';
+          overdueDays = Math.max(1, calcDaysDiffBs(normScheduled, todayBs));
+        } else {
+          status = 'upcoming';
+          overdueDays = 0;
+        }
+      } else if (secondVax?.status === 'Missed') {
         status = 'overdue';
-        overdueDays = normScheduled && todayBs ? calcDaysDiffBs(normScheduled, todayBs) : 0;
+        overdueDays = 0;
       }
 
       rows.push({
@@ -337,7 +412,7 @@ export const DropoutChildrenModal: React.FC<DropoutChildrenModalProps> = ({
         firstDoseName: firstDose.name,
         firstDoseDateBs: firstDose.givenDateBs || firstDose.scheduledDateBs || '-',
         secondDoseName: secondVax?.name || config.secondTemplateName,
-        secondScheduledBs: effectiveScheduledBs || '-',
+        secondScheduledBs: normScheduled || effectiveScheduledBs || '-',
         normalizedScheduledBs: normScheduled,
         status,
         overdueDays,
@@ -365,16 +440,25 @@ export const DropoutChildrenModal: React.FC<DropoutChildrenModalProps> = ({
   }, [isOpen, dropoutType, records, currentFiscalYear, config, todayBs]);
 
   const counts = useMemo(() => {
-    const overdue = allDropoutRows.filter(r => r.status === 'overdue').length;
-    const upcoming = allDropoutRows.filter(r => r.status === 'upcoming').length;
-    const elsewhere = allDropoutRows.filter(r => r.status === 'elsewhere').length;
+    const visibleRows = allDropoutRows.filter(r => includeOtherAddress || !r.record.isOtherAddress);
+    const overdue = visibleRows.filter(r => r.status === 'overdue').length;
+    const upcoming = visibleRows.filter(r => r.status === 'upcoming').length;
+    const elsewhere = visibleRows.filter(r => r.status === 'elsewhere').length;
+    const allElsewhere = allDropoutRows.filter(r => r.status === 'elsewhere').length;
+    const pendingRowsAll = allDropoutRows.filter(r => r.status !== 'elsewhere');
+    const otherAddress = pendingRowsAll.filter(r => !!r.record.isOtherAddress).length;
+    const localAddress = pendingRowsAll.length - otherAddress;
     return {
+      totalPendingAll: pendingRowsAll.length,
       pendingAll: overdue + upcoming,
       overdue,
       upcoming,
-      elsewhere
+      elsewhere,
+      allElsewhere,
+      otherAddress,
+      localAddress
     };
-  }, [allDropoutRows]);
+  }, [allDropoutRows, includeOtherAddress]);
 
   const uniqueCenters = useMemo(() => {
     const set = new Set<string>();
@@ -389,11 +473,16 @@ export const DropoutChildrenModal: React.FC<DropoutChildrenModalProps> = ({
   const filteredRows = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     return allDropoutRows.filter(row => {
+      if (!includeOtherAddress && row.record.isOtherAddress) return false;
+
       if (statusFilter === 'pending_all') {
         if (row.status === 'elsewhere') return false;
       } else if (row.status !== statusFilter) {
         return false;
       }
+
+      if (addressFilter === 'other' && !row.record.isOtherAddress) return false;
+      if (addressFilter === 'local' && !!row.record.isOtherAddress) return false;
 
       if (centerFilter !== 'all') {
         if ((row.record.vaccinationCenter || '').trim() !== centerFilter) return false;
@@ -401,6 +490,10 @@ export const DropoutChildrenModal: React.FC<DropoutChildrenModalProps> = ({
 
       if (q) {
         const rec = row.record;
+        const reasonText =
+          dropoutType && rec.dropoutReasons && Object.prototype.hasOwnProperty.call(rec.dropoutReasons, dropoutType)
+            ? rec.dropoutReasons[dropoutType] || ''
+            : rec.dropoutReason || '';
         const haystack = [
           getChildDisplayName(rec),
           rec.regNo,
@@ -408,7 +501,8 @@ export const DropoutChildrenModal: React.FC<DropoutChildrenModalProps> = ({
           rec.fatherName,
           rec.phone,
           rec.address,
-          rec.vaccinationCenter
+          rec.vaccinationCenter,
+          reasonText
         ]
           .filter(Boolean)
           .join(' ')
@@ -418,9 +512,46 @@ export const DropoutChildrenModal: React.FC<DropoutChildrenModalProps> = ({
 
       return true;
     });
-  }, [allDropoutRows, statusFilter, centerFilter, searchTerm]);
+  }, [allDropoutRows, includeOtherAddress, statusFilter, addressFilter, centerFilter, searchTerm, dropoutType]);
+
+  const filteredOtherAddressCount = useMemo(
+    () => filteredRows.filter(r => !!r.record.isOtherAddress).length,
+    [filteredRows]
+  );
 
   if (!isOpen || !dropoutType) return null;
+
+  const handleStartEditReason = (rec: ChildImmunizationRecord) => {
+    setEditingChildId(rec.id);
+    setReasonDraft(getSavedReason(rec));
+  };
+
+  const handleSaveReason = async (rec: ChildImmunizationRecord) => {
+    if (!onUpdateRecord || !dropoutType) return;
+    const trimmed = reasonDraft.trim();
+    setSavingChildId(rec.id);
+    try {
+      const updatedRecord: ChildImmunizationRecord = {
+        ...rec,
+        dropoutReason: trimmed,
+        dropoutReasons: {
+          ...(rec.dropoutReasons || {}),
+          [dropoutType]: trimmed
+        }
+      };
+      const result = await onUpdateRecord(updatedRecord);
+      if (result === false) {
+        return;
+      }
+      setEditingChildId(null);
+      setSavedFeedbackId(rec.id);
+      setTimeout(() => {
+        setSavedFeedbackId(prev => (prev === rec.id ? null : prev));
+      }, 2500);
+    } finally {
+      setSavingChildId(null);
+    }
+  };
 
   const handleExportExcel = () => {
     const headers = [
@@ -433,10 +564,12 @@ export const DropoutChildrenModal: React.FC<DropoutChildrenModalProps> = ({
       'बुबाको नाम',
       'सम्पर्क नं.',
       'ठेगाना',
+      'अन्यत्र ठेगाना',
       'खोप केन्द्र',
       `${config.firstLabel} लगाएको मिति`,
       `${config.secondLabel} तालिका मिति`,
-      'अवस्था'
+      'अवस्था',
+      'ड्रपआउटको कारण'
     ];
 
     const dataRows = filteredRows.map((row, idx) => {
@@ -459,10 +592,12 @@ export const DropoutChildrenModal: React.FC<DropoutChildrenModalProps> = ({
         rec.fatherName || '-',
         rec.phone || '-',
         rec.address || '-',
+        rec.isOtherAddress ? 'हो (अन्यत्र ठेगाना)' : 'होइन',
         rec.vaccinationCenter || '-',
         row.firstDoseDateBs,
         row.secondScheduledBs,
-        statusLabel
+        statusLabel,
+        getSavedReason(rec) || '-'
       ];
     });
 
@@ -547,6 +682,11 @@ export const DropoutChildrenModal: React.FC<DropoutChildrenModalProps> = ({
                 <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 font-nepali">
                   आ.व. {toNepaliDigits(currentFiscalYear)}
                 </span>
+                {todayBs && (
+                  <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-slate-100 text-slate-700 border border-slate-200 font-nepali">
+                    आज: {toNepaliDigits(todayBs)}
+                  </span>
+                )}
               </div>
               <p className="text-xs sm:text-sm text-slate-600 font-nepali mt-0.5">
                 {config.subtitle}
@@ -576,8 +716,14 @@ export const DropoutChildrenModal: React.FC<DropoutChildrenModalProps> = ({
               <span className="px-2.5 py-1 rounded-lg bg-rose-50 border border-rose-200 font-bold text-rose-800">
                 कार्ड ड्रपआउट (अन्तर): <span className="font-black">{toNepaliDigits(config.cardDropoutCount)}</span>
               </span>
+              <span className="px-2.5 py-1 rounded-lg bg-purple-50 border border-purple-200 font-bold text-purple-800">
+                अन्यत्र ठेगाना भएका: <span className="font-black">{toNepaliDigits(counts.otherAddress)}</span> जना
+              </span>
+              <span className="px-2.5 py-1 rounded-lg bg-teal-50 border border-teal-200 font-bold text-teal-800">
+                यहीँको ठेगाना भएका: <span className="font-black">{toNepaliDigits(counts.localAddress)}</span> जना
+              </span>
             </div>
-            {counts.pendingAll !== config.cardDropoutCount && (
+            {counts.totalPendingAll !== config.cardDropoutCount && (
               <p className="text-[11px] text-slate-500">
                 * अघिल्लो आ.व. मा {config.firstLabel} लगाएर यस आ.व. मा {config.secondLabel} लगाउने वा पछि खोप पूरा गरेका कारण सूची संख्या फरक हुन सक्छ।
               </p>
@@ -622,7 +768,7 @@ export const DropoutChildrenModal: React.FC<DropoutChildrenModalProps> = ({
                 <Clock size={13} />
                 समय बाँकी ({toNepaliDigits(counts.upcoming)})
               </button>
-              {counts.elsewhere > 0 && (
+              {(counts.allElsewhere > 0 || counts.elsewhere > 0) && (
                 <button
                   type="button"
                   onClick={() => setStatusFilter('elsewhere')}
@@ -638,8 +784,50 @@ export const DropoutChildrenModal: React.FC<DropoutChildrenModalProps> = ({
               )}
             </div>
 
-            {/* Search & Center Filter */}
-            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+            {/* Include/Exclude Other Address Checkbox, Address Filter, Center Filter & Search */}
+            <div className="flex flex-wrap items-center gap-2">
+              <label
+                className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-bold font-nepali border cursor-pointer select-none transition-colors ${
+                  includeOtherAddress
+                    ? 'bg-purple-50 text-purple-800 border-purple-300 hover:bg-purple-100/70'
+                    : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-100'
+                }`}
+                title="सूचीमा अन्यत्र ठेगाना भएका बालबालिका समावेश गर्न वा हटाउन टिक लगाउनुहोस्/हटाउनुहोस्"
+              >
+                <input
+                  type="checkbox"
+                  checked={includeOtherAddress}
+                  onChange={e => {
+                    const checked = e.target.checked;
+                    setIncludeOtherAddress(checked);
+                    if (!checked && addressFilter === 'other') {
+                      setAddressFilter('all');
+                    }
+                  }}
+                  className="w-3.5 h-3.5 rounded text-purple-600 focus:ring-purple-500 border-slate-300 cursor-pointer"
+                />
+                <span>अन्यत्र ठेगाना समावेश ({toNepaliDigits(counts.otherAddress)})</span>
+              </label>
+              <select
+                value={addressFilter}
+                onChange={e => {
+                  const val = e.target.value as 'all' | 'local' | 'other';
+                  setAddressFilter(val);
+                  if (val === 'other') {
+                    setIncludeOtherAddress(true);
+                  }
+                }}
+                aria-label="ठेगाना अनुसार फिल्टर"
+                className="px-3 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-700 font-nepali focus:outline-none focus:ring-2 focus:ring-purple-500/20"
+              >
+                <option value="all">
+                  {includeOtherAddress
+                    ? `सबै ठेगाना (${toNepaliDigits(counts.totalPendingAll)})`
+                    : `यहीँको ठेगाना (${toNepaliDigits(counts.localAddress)})`}
+                </option>
+                <option value="other">अन्यत्र ठेगाना मात्र ({toNepaliDigits(counts.otherAddress)})</option>
+                <option value="local">यहीँको ठेगाना मात्र ({toNepaliDigits(counts.localAddress)})</option>
+              </select>
               {uniqueCenters.length > 1 && (
                 <select
                   value={centerFilter}
@@ -652,13 +840,13 @@ export const DropoutChildrenModal: React.FC<DropoutChildrenModalProps> = ({
                   ))}
                 </select>
               )}
-              <div className="relative flex-1 sm:w-64">
+              <div className="relative flex-1 min-w-[180px] sm:w-56">
                 <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
                 <input
                   type="text"
                   value={searchTerm}
                   onChange={e => setSearchTerm(e.target.value)}
-                  placeholder="नाम, दर्ता नं, फोन, ठेगाना खोज्नुहोस्..."
+                  placeholder="नाम, दर्ता नं, फोन, कारण..."
                   className="w-full pl-8 pr-3 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-nepali focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400"
                 />
               </div>
@@ -673,7 +861,7 @@ export const DropoutChildrenModal: React.FC<DropoutChildrenModalProps> = ({
             <h1 className="text-lg font-bold text-slate-900">{generalSettings?.orgNameNepali || ''}</h1>
             <h2 className="text-base font-bold underline mt-1">{config.title} (आ.व. {toNepaliDigits(currentFiscalYear)})</h2>
             <p className="text-xs text-slate-600 mt-1">
-              प्रिन्ट मिति: {todayBs ? toNepaliDigits(todayBs) : '-'} | जम्मा संख्या: {toNepaliDigits(filteredRows.length)} जना
+              प्रिन्ट मिति: {todayBs ? toNepaliDigits(todayBs) : '-'} | जम्मा संख्या: {toNepaliDigits(filteredRows.length)} जना | अन्यत्र ठेगाना भएका: {toNepaliDigits(filteredOtherAddressCount)} जना
             </p>
           </div>
 
@@ -700,6 +888,7 @@ export const DropoutChildrenModal: React.FC<DropoutChildrenModalProps> = ({
                     <th className="px-3 py-3 border-b border-slate-200">सम्पर्क र ठेगाना</th>
                     <th className="px-3 py-3 border-b border-slate-200 whitespace-nowrap">{config.firstLabel} लगाएको मिति</th>
                     <th className="px-3 py-3 border-b border-slate-200 whitespace-nowrap">{config.secondLabel} तालिका / अवस्था</th>
+                    <th className="px-3 py-3 border-b border-slate-200 min-w-[210px]">ड्रपआउटको कारण (Reason)</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 bg-white">
@@ -707,6 +896,11 @@ export const DropoutChildrenModal: React.FC<DropoutChildrenModalProps> = ({
                     const rec = row.record;
                     const childName = getChildDisplayName(rec);
                     const genderBadge = rec.gender === 'Female' ? 'बालिका' : rec.gender === 'Male' ? 'बालक' : 'अन्य';
+                    const savedReason = getSavedReason(rec);
+                    const isEditing = editingChildId === rec.id;
+                    const isSaving = savingChildId === rec.id;
+                    const justSaved = savedFeedbackId === rec.id;
+
                     return (
                       <tr
                         key={`${rec.id}-${index}`}
@@ -716,10 +910,10 @@ export const DropoutChildrenModal: React.FC<DropoutChildrenModalProps> = ({
                             : 'hover:bg-slate-50'
                         }`}
                       >
-                        <td className="px-3 py-3 text-center font-bold text-slate-500">
+                        <td className="px-3 py-3 text-center font-bold text-slate-500 align-top">
                           {toNepaliDigits(index + 1)}
                         </td>
-                        <td className="px-3 py-3">
+                        <td className="px-3 py-3 align-top">
                           <div className="font-bold text-slate-800 font-nepali">{childName}</div>
                           <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[11px] text-slate-500 font-nepali">
                             <span className="font-mono bg-slate-100 px-1.5 py-0.5 rounded text-slate-700 font-semibold">
@@ -729,13 +923,13 @@ export const DropoutChildrenModal: React.FC<DropoutChildrenModalProps> = ({
                             {rec.dobBs && <span>• जन्म: {toNepaliDigits(rec.dobBs)}</span>}
                           </div>
                         </td>
-                        <td className="px-3 py-3 font-nepali">
+                        <td className="px-3 py-3 font-nepali align-top">
                           <div className="font-semibold text-slate-700">आमा: {rec.motherName || '-'}</div>
                           {rec.fatherName && (
                             <div className="text-[11px] text-slate-500">बुबा: {rec.fatherName}</div>
                           )}
                         </td>
-                        <td className="px-3 py-3">
+                        <td className="px-3 py-3 align-top">
                           {rec.phone ? (
                             <a
                               href={`tel:${toAsciiDigits(rec.phone)}`}
@@ -748,20 +942,25 @@ export const DropoutChildrenModal: React.FC<DropoutChildrenModalProps> = ({
                           ) : (
                             <span className="text-slate-400 text-xs">-</span>
                           )}
-                          <div className="flex items-center gap-1 text-[11px] text-slate-500 font-nepali mt-0.5">
+                          <div className="flex flex-wrap items-center gap-1 text-[11px] text-slate-500 font-nepali mt-0.5">
                             <MapPin size={11} className="shrink-0 text-slate-400" />
                             <span>{rec.address || '-'}</span>
+                            {rec.isOtherAddress && (
+                              <span className="px-1.5 py-0.5 rounded bg-purple-100 text-purple-700 border border-purple-200 font-bold text-[10px]">
+                                अन्यत्र ठेगाना
+                              </span>
+                            )}
                             {rec.vaccinationCenter && (
                               <span className="text-slate-400">({rec.vaccinationCenter})</span>
                             )}
                           </div>
                         </td>
-                        <td className="px-3 py-3 font-nepali">
+                        <td className="px-3 py-3 font-nepali align-top">
                           <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold text-xs">
                             {row.firstDoseDateBs ? toNepaliDigits(row.firstDoseDateBs) : '-'}
                           </span>
                         </td>
-                        <td className="px-3 py-3 font-nepali">
+                        <td className="px-3 py-3 font-nepali align-top">
                           <div className="text-xs font-bold text-slate-700">
                             तालिका: {row.secondScheduledBs ? toNepaliDigits(row.secondScheduledBs) : '-'}
                           </div>
@@ -784,6 +983,89 @@ export const DropoutChildrenModal: React.FC<DropoutChildrenModalProps> = ({
                             )}
                           </div>
                         </td>
+                        <td className="px-3 py-3 font-nepali align-top">
+                          {isEditing ? (
+                            <div className="space-y-1.5 no-print-in-iframe">
+                              <select
+                                value={DROPOUT_REASON_PRESETS.includes(reasonDraft) ? reasonDraft : ''}
+                                onChange={e => {
+                                  if (e.target.value) setReasonDraft(e.target.value);
+                                }}
+                                className="w-full px-2 py-1 bg-white border border-slate-300 rounded-lg text-[11px] font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                              >
+                                <option value="">-- तयार कारण छान्नुहोस् --</option>
+                                {DROPOUT_REASON_PRESETS.map(preset => (
+                                  <option key={preset} value={preset}>{preset}</option>
+                                ))}
+                              </select>
+                              <input
+                                type="text"
+                                value={reasonDraft}
+                                onChange={e => setReasonDraft(e.target.value)}
+                                onKeyDown={e => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    handleSaveReason(rec);
+                                  }
+                                }}
+                                placeholder="वा कारण यहाँ लेख्नुहोस्..."
+                                autoFocus
+                                className="w-full px-2.5 py-1 bg-white border border-indigo-300 rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500/25"
+                              />
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => handleSaveReason(rec)}
+                                  disabled={isSaving}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-[11px] font-bold transition-colors"
+                                >
+                                  <Save size={11} />
+                                  {isSaving ? 'सेभ हुँदैछ...' : 'सेभ गर्नुहोस्'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingChildId(null)}
+                                  disabled={isSaving}
+                                  className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 text-[11px] font-bold transition-colors"
+                                >
+                                  रद्द
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="space-y-1">
+                              {savedReason ? (
+                                <div className="text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 flex items-start gap-1.5">
+                                  <MessageSquareText size={12} className="text-indigo-500 shrink-0 mt-0.5" />
+                                  <span className="break-words">{savedReason}</span>
+                                </div>
+                              ) : (
+                                <span className="text-[11px] text-slate-400 italic hidden print-only">-</span>
+                              )}
+                              <div className="flex items-center gap-2 no-print-in-iframe">
+                                {onUpdateRecord && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleStartEditReason(rec)}
+                                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
+                                      savedReason
+                                        ? 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                                        : 'bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100'
+                                    }`}
+                                  >
+                                    <Edit3 size={11} />
+                                    {savedReason ? 'परिमार्जन' : '+ कारण लेख्नुहोस्'}
+                                  </button>
+                                )}
+                                {justSaved && (
+                                  <span className="text-[11px] font-bold text-emerald-600">
+                                    सेभ भयो ✓
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </td>
                       </tr>
                     );
                   })}
@@ -795,8 +1077,13 @@ export const DropoutChildrenModal: React.FC<DropoutChildrenModalProps> = ({
 
         {/* Footer */}
         <div className="px-6 py-4 border-t bg-slate-50 flex flex-wrap items-center justify-between gap-3">
-          <div className="text-xs font-bold text-slate-600 font-nepali">
-            देखाइएको संख्या: <span className="text-slate-900 font-black">{toNepaliDigits(filteredRows.length)}</span> जना बालबालिका
+          <div className="text-xs font-bold text-slate-600 font-nepali flex flex-wrap items-center gap-3">
+            <span>
+              देखाइएको संख्या: <span className="text-slate-900 font-black">{toNepaliDigits(filteredRows.length)}</span> जना बालबालिका
+            </span>
+            <span className="text-purple-700">
+              (अन्यत्र ठेगाना: <span className="font-black">{toNepaliDigits(filteredOtherAddressCount)}</span> जना)
+            </span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {onOpenTracking && (
